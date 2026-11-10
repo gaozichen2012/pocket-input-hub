@@ -27,9 +27,16 @@ class DesktopTests(unittest.TestCase):
         window.on_event(dict(kind='action', button='deli_tab', gesture='短按',
                              action='TAB_ENTER', result='测试模式'))
         self.assertIn('Tab → Enter', window.results['deli_tab'].text())
+        self.assertFalse(window.results['deli_tab'].isHidden())
         window.on_event(dict(kind='status', connected=True, state='testing', families=('deli',)))
         self.assertIn('接口已识别', window.deli_item.text())
         self.assertIn('接口未识别', window.device_item.text())
+        self.assertIn('#fff3df', window.badge.styleSheet())
+        window.on_event(dict(kind='status', connected=False, state='error'))
+        self.assertIn('#fdeceb', window.badge.styleSheet())
+        window.on_event(dict(kind='stopped'))
+        self.assertEqual(window.badge.text(), '映射已停止')
+        self.assertIn('#edf0ee', window.badge.styleSheet())
         window.tray.hide(); self.app.removeEventFilter(window); window.deleteLater()
         self.app.processEvents()
 
@@ -51,7 +58,7 @@ class DesktopTests(unittest.TestCase):
             window.add_log(str(n))
         self.assertEqual(window.events.count(), 50)
         for row in window.rows.values():
-            self.assertGreaterEqual(row.height(), 94)
+            self.assertGreaterEqual(row.height(), 80)
         with patch('app.QSystemTrayIcon.isSystemTrayAvailable', return_value=True):
             window.close()
         self.assertFalse(window.isVisible())

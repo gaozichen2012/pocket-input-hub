@@ -47,16 +47,16 @@ class Bridge(QObject):
 
 
 STYLE = '''
-QWidget {font-family:"Microsoft YaHei UI";font-size:13px;color:#28332f;}
+QWidget {font-family:"Microsoft YaHei UI";font-size:14px;color:#28332f;}
 QMainWindow, QWidget#root {background:#f5f6f6;}
 QFrame#sidebar {background:white;border:1px solid #ebeeee;border-radius:16px;}
 QFrame#card {background:white;border:1px solid #e8ecea;border-radius:15px;}
-QLabel#title {font-size:23px;font-weight:600;color:#202a26;}
+QLabel#title {font-size:24px;font-weight:600;color:#202a26;}
 QLabel#brand {font-size:16px;font-weight:600;}
-QLabel#muted {color:#82908a;font-size:12px;}
-QLabel#section {font-size:14px;font-weight:600;}
+QLabel#muted {color:#64736b;font-size:13px;}
+QLabel#section {font-size:15px;font-weight:600;}
 QLabel#badge {color:#07835f;background:#e7f8f1;border-radius:10px;padding:6px 12px;}
-QLabel#key {background:#f2f4f3;border-radius:6px;padding:6px 12px;color:#5a6861;}
+QLabel#key {font-family:"Segoe UI";background:#f2f4f3;border-radius:6px;padding:6px 12px;color:#5a6861;}
 QPushButton {border:1px solid #dde5e0;background:white;border-radius:8px;padding:8px 14px;}
 QPushButton:hover {background:#edf8f3;border-color:#b9e8d7;}
 QPushButton#primary {background:#18bf90;border:0;color:white;}
@@ -65,16 +65,16 @@ QPushButton:disabled {color:#9ca6a1;background:#eef1ef;}
 QListWidget#devices {background:transparent;border:0;outline:0;}
 QListWidget#devices::item {padding:16px 10px;border-radius:9px;margin:3px;}
 QListWidget#devices::item:selected {background:#18bf90;color:white;}
-QListWidget#events {background:transparent;border:0;outline:0;font-size:12px;}
+QListWidget#events {background:transparent;border:0;outline:0;font-size:13px;}
 QListWidget#events::item {padding:8px 2px;border-bottom:1px solid #f0f3f1;}
 QCheckBox {spacing:9px;}
 QCheckBox::indicator {width:17px;height:17px;border:1px solid #ccd9d1;border-radius:4px;background:white;}
-QCheckBox::indicator:checked {background:#18bf90;border:1px solid #18bf90;}
+QCheckBox::indicator:checked {background:#07835f;border:1px solid #07835f;image:url("__CHECK_ICON__");}
 QScrollArea {border:0;background:transparent;}
 QScrollBar:vertical {background:transparent;width:7px;}
 QScrollBar::handle:vertical {background:#d9dfdc;border-radius:3px;min-height:30px;}
 QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {height:0;}
-'''
+'''.replace('__CHECK_ICON__', (ROOT / 'assets' / 'icons' / 'check.svg').as_posix())
 
 
 def label(text, name=None):
@@ -162,18 +162,25 @@ class Window(QMainWindow):
         self.rows = {}
         self.results = {}
         for name, title, description, shortcut in (
-            ('top', '▣  顶部键', '短按：取消 / 返回     长按：无功能', 'Esc'),
-            ('up', '▲  上翻键', '短按：确认 / 发送     长按：无功能', 'Enter'),
-            ('down', '▼  下翻键', '短按：微信输入法语音切换     长按：无功能', 'Ctrl + Win + Shift'),
-            ('deli_up', '▲  上键', '短按：取消 / 返回     长按：无功能', 'Esc'),
-            ('deli_down', '▼  下键', '短按：微信输入法语音切换     长按：无功能', 'Ctrl + Win + Shift'),
+            ('top', '顶部键', '短按：取消 / 返回     长按：无功能', 'Esc'),
+            ('up', '上翻键', '短按：确认 / 发送     长按：无功能', 'Enter'),
+            ('down', '下翻键', '短按：微信输入法语音切换     长按：无功能', 'Ctrl + Win + Shift'),
+            ('deli_up', '上键', '短按：取消 / 返回     长按：无功能', 'Esc'),
+            ('deli_down', '下键', '短按：微信输入法语音切换     长按：无功能', 'Ctrl + Win + Shift'),
             ('deli_tab', '侧上键 · Tab', '短按：先 Tab，再 Enter     长按宏：屏蔽', 'Tab → Enter'),
             ('deli_enter', '侧下键 · Enter', '短按：确认     长按 Alt+F4：屏蔽', 'Enter')):
-            row = QFrame(); row.setMinimumHeight(94); row.setObjectName('row'); row.setStyleSheet('QFrame#row {border-radius:9px;background:#ffffff;}')
+            row = QFrame(); row.setMinimumHeight(80); row.setObjectName('row'); row.setStyleSheet('QFrame#row {border-radius:9px;background:#ffffff;}')
             hl = QHBoxLayout(row); hl.setContentsMargins(12, 11, 12, 11)
+            glyph = QLabel()
+            shape = {'top': 'top', 'up': 'up', 'down': 'down', 'deli_up': 'up',
+                     'deli_down': 'down', 'deli_tab': 'tab', 'deli_enter': 'enter'}[name]
+            glyph.setPixmap(QIcon(str(ROOT / 'assets' / 'icons' / (shape + '.svg'))).pixmap(36, 36))
+            glyph.setFixedSize(40, 40)
+            glyph.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            hl.addWidget(glyph)
             vl = QVBoxLayout(); vl.setSpacing(5)
             vl.addWidget(label(title, 'section')); vl.addWidget(label(description, 'muted'))
-            result = label('等待按键', 'muted'); vl.addWidget(result)
+            result = label('', 'muted'); result.hide(); vl.addWidget(result)
             hl.addLayout(vl, 1); key = label(shortcut, 'key'); key.setWordWrap(False); hl.addWidget(key, 0, Qt.AlignmentFlag.AlignVCenter)
             self.rows[name] = row; self.results[name] = result; info.addWidget(row)
             row.setVisible(not name.startswith('deli_'))
@@ -249,6 +256,17 @@ class Window(QMainWindow):
         self.note.setText('测试模式：只显示按键交互，不发送快捷键。' if enabled else
             '面板在前台也会执行真实快捷键。这里只确认发送结果，不判断微信输入法是否正在录音。')
 
+    def set_badge(self, text, state):
+        background, foreground = {
+            'running': ('#e7f8f1', '#07835f'),
+            'testing': ('#fff3df', '#8a560b'),
+            'paused': ('#fff3df', '#8a560b'),
+            'error': ('#fdeceb', '#b3332b'),
+        }.get(state, ('#edf0ee', '#59675f'))
+        self.badge.setText(text)
+        self.badge.setStyleSheet(
+            f'background:{background};color:{foreground};border-radius:10px;padding:6px 12px;')
+
     def on_event(self, event):
         if event['kind'] == 'status':
             self.connected = event['connected']
@@ -258,8 +276,7 @@ class Window(QMainWindow):
             for family, item, title in (('ugreen', self.device_item, '绿联 LP878'), ('deli', self.deli_item, '得力 NS100')):
                 item.setText(title + '\n' + ('接口已识别' if family in families else '接口未识别'))
             state = dict(waiting='等待设备', preparing='准备中', running='映射运行中', testing='测试模式', paused='已暂停', error='运行异常')[event['state']]
-            self.badge.setText(state)
-            self.badge.setStyleSheet('background:#fff1e8;color:#a44b1c;border-radius:10px;padding:6px 12px;' if event['state']=='error' else '')
+            self.set_badge(state, event['state'])
             self.diagnostic.setText(event.get('detail') or (state + ' · 仅匹配绿联 / 得力目标键盘接口'))
             self.tray.setToolTip('Tom Input Hub · ' + connection + ' · ' + state)
             self.add_log(state + (' · ' + event['detail'] if event.get('detail') else ''))
@@ -274,13 +291,14 @@ class Window(QMainWindow):
             action = {'ESC':'Esc', 'ENTER':'Enter', 'TOGGLE':'语音切换', 'TAB_ENTER':'Tab → Enter', 'NONE':'无操作'}[event['action']]
             result = event['gesture'] + ' · ' + action + ' · ' + event['result']
             self.results[name].setText(result)
+            self.results[name].show()
             stamp = time.monotonic(); self.highlights[name] = stamp
             self.rows[name].setStyleSheet('QFrame#row {border-radius:9px;background:#e5f8ef;}')
             QTimer.singleShot(900, lambda: self.clear_highlight(name, stamp))
             self.add_log(title + ' · ' + result); self.update_last()
         elif event['kind'] == 'stopped':
             if not self.exiting:
-                self.badge.setText('映射已停止'); self.pause.setEnabled(False); self.retry.show()
+                self.set_badge('映射已停止', 'stopped'); self.pause.setEnabled(False); self.retry.show()
                 self.tray.setToolTip('Tom Input Hub · 映射已停止')
                 self.add_log('映射已停止，原按键恢复')
 
@@ -349,7 +367,7 @@ class Window(QMainWindow):
         self.exiting = True
         if self.engine:
             self.engine.stop.set()
-        self.badge.setText('正在退出…')
+        self.set_badge('正在退出…', 'stopped')
         self.exit_timer = QTimer(self); self.exit_timer.timeout.connect(self.finish_exit); self.exit_timer.start(50)
 
     def finish_exit(self):
