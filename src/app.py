@@ -143,8 +143,10 @@ class Window(QMainWindow):
         nav.addWidget(label('我的设备', 'muted'))
         self.devices = QListWidget(); self.devices.setObjectName('devices')
         self.device_item = QListWidgetItem('绿联 LP878\n检查连接中')
-        self.devices.addItem(self.device_item); self.devices.setCurrentRow(0)
-        self.devices.currentRowChanged.connect(lambda _: self.pages.setCurrentIndex(0))
+        self.deli_item = QListWidgetItem('得力 NS100\n检查连接中')
+        self.devices.addItem(self.device_item); self.devices.addItem(self.deli_item)
+        self.devices.setCurrentRow(0)
+        self.devices.currentRowChanged.connect(self.select_device)
         self.devices.itemClicked.connect(lambda _: self.pages.setCurrentIndex(0))
         nav.addWidget(self.devices, 1)
         settings = QPushButton('设置'); settings.clicked.connect(lambda: self.pages.setCurrentIndex(1))
@@ -152,7 +154,7 @@ class Window(QMainWindow):
         outer.addWidget(sidebar)
         self.pages = QStackedWidget(); outer.addWidget(self.pages, 1)
         page = QWidget(); layout = QVBoxLayout(page); layout.setContentsMargins(0, 14, 0, 4); layout.setSpacing(16)
-        heading = QHBoxLayout(); heading.addWidget(label('绿联 LP878', 'title')); heading.addStretch()
+        heading = QHBoxLayout(); self.device_title = label('绿联 LP878', 'title'); heading.addWidget(self.device_title); heading.addStretch()
         self.badge = label('正在准备', 'badge'); heading.addWidget(self.badge); layout.addLayout(heading)
         self.connection = label('正在检查接收器…', 'muted'); layout.addWidget(self.connection)
         panel, info = card()
@@ -162,7 +164,11 @@ class Window(QMainWindow):
         for name, title, description, shortcut in (
             ('top', '▣  顶部键', '短按：取消 / 返回     长按：无功能', 'Esc'),
             ('up', '▲  上翻键', '短按：确认 / 发送     长按：无功能', 'Enter'),
-            ('down', '▼  下翻键', '短按：微信输入法语音切换     长按：无功能', 'Ctrl + Win + Shift')):
+            ('down', '▼  下翻键', '短按：微信输入法语音切换     长按：无功能', 'Ctrl + Win + Shift'),
+            ('deli_up', '▲  上键', '短按：取消 / 返回     长按：无功能', 'Esc'),
+            ('deli_down', '▼  下键', '短按：微信输入法语音切换     长按：无功能', 'Ctrl + Win + Shift'),
+            ('deli_tab', '侧上键 · Tab', '短按：先 Tab，再 Enter     长按宏：屏蔽', 'Tab → Enter'),
+            ('deli_enter', '侧下键 · Enter', '短按：确认     长按 Alt+F4：屏蔽', 'Enter')):
             row = QFrame(); row.setMinimumHeight(94); row.setObjectName('row'); row.setStyleSheet('QFrame#row {border-radius:9px;background:#ffffff;}')
             hl = QHBoxLayout(row); hl.setContentsMargins(12, 11, 12, 11)
             vl = QVBoxLayout(); vl.setSpacing(5)
@@ -170,6 +176,7 @@ class Window(QMainWindow):
             result = label('等待按键', 'muted'); vl.addWidget(result)
             hl.addLayout(vl, 1); key = label(shortcut, 'key'); key.setWordWrap(False); hl.addWidget(key, 0, Qt.AlignmentFlag.AlignVCenter)
             self.rows[name] = row; self.results[name] = result; info.addWidget(row)
+            row.setVisible(not name.startswith('deli_'))
         info.addWidget(label('激光键由设备本身控制，暂不能显示按键反馈。', 'muted'))
         layout.addWidget(panel)
         controls = QHBoxLayout()
@@ -207,6 +214,12 @@ class Window(QMainWindow):
             button.setAutoDefault(False)
             button.setDefault(False)
 
+    def select_device(self, index):
+        self.pages.setCurrentIndex(0)
+        self.device_title.setText('得力 NS100' if index == 1 else '绿联 LP878')
+        for name, row in self.rows.items():
+            row.setVisible(name.startswith('deli_') == (index == 1))
+
     def start_engine(self):
         self.engine = Engine(self.bridge.event.emit)
         if self.test.isChecked():
@@ -240,12 +253,14 @@ class Window(QMainWindow):
         if event['kind'] == 'status':
             self.connected = event['connected']
             connection = '接收器已连接' if self.connected is True else '接收器未连接' if self.connected is False else '连接状态待确认'
-            self.connection.setText(connection + '  ·  2.4G USB 接收器')
-            self.device_item.setText('绿联 LP878\n' + connection)
+            families = event.get('families', ())
+            self.connection.setText('映射服务：' + connection + '  ·  暂停 / 测试对两台设备同时生效')
+            for family, item, title in (('ugreen', self.device_item, '绿联 LP878'), ('deli', self.deli_item, '得力 NS100')):
+                item.setText(title + '\n' + ('接口已识别' if family in families else '接口未识别'))
             state = dict(waiting='等待设备', preparing='准备中', running='映射运行中', testing='测试模式', paused='已暂停', error='运行异常')[event['state']]
             self.badge.setText(state)
             self.badge.setStyleSheet('background:#fff1e8;color:#a44b1c;border-radius:10px;padding:6px 12px;' if event['state']=='error' else '')
-            self.diagnostic.setText(event.get('detail') or (state + ' · 仅匹配 LP878 键盘接口'))
+            self.diagnostic.setText(event.get('detail') or (state + ' · 仅匹配绿联 / 得力目标键盘接口'))
             self.tray.setToolTip('Tom Input Hub · ' + connection + ' · ' + state)
             self.add_log(state + (' · ' + event['detail'] if event.get('detail') else ''))
             self.pause.setEnabled(event['state'] not in ('error', 'preparing'))
@@ -254,8 +269,9 @@ class Window(QMainWindow):
                 self.tray_pause.setText(self.pause.text())
         elif event['kind'] == 'action':
             self.last_press = time.monotonic()
-            name = event['button']; title = {'top':'顶部键','up':'上翻键','down':'下翻键'}[name]
-            action = {'ESC':'Esc', 'ENTER':'Enter', 'TOGGLE':'语音切换', 'NONE':'无操作'}[event['action']]
+            name = event['button']; title = {'top':'绿联顶部键','up':'绿联上翻键','down':'绿联下翻键',
+                'deli_up':'得力上键','deli_down':'得力下键','deli_tab':'得力侧上 Tab','deli_enter':'得力侧下 Enter'}[name]
+            action = {'ESC':'Esc', 'ENTER':'Enter', 'TOGGLE':'语音切换', 'TAB_ENTER':'Tab → Enter', 'NONE':'无操作'}[event['action']]
             result = event['gesture'] + ' · ' + action + ' · ' + event['result']
             self.results[name].setText(result)
             stamp = time.monotonic(); self.highlights[name] = stamp

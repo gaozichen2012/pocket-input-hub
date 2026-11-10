@@ -17,6 +17,22 @@ class DesktopTests(unittest.TestCase):
         cls.app.setQuitOnLastWindowClosed(False)
         cls.app.setStyleSheet(STYLE)
 
+    def test_deli_selection_and_feedback(self):
+        with patch.object(Window, 'refresh_startup'):
+            window = Window(self.app, icon(), preview=True)
+        window.devices.setCurrentRow(1)
+        self.assertEqual(window.device_title.text(), '得力 NS100')
+        self.assertFalse(window.rows['deli_tab'].isHidden())
+        self.assertTrue(window.rows['top'].isHidden())
+        window.on_event(dict(kind='action', button='deli_tab', gesture='短按',
+                             action='TAB_ENTER', result='测试模式'))
+        self.assertIn('Tab → Enter', window.results['deli_tab'].text())
+        window.on_event(dict(kind='status', connected=True, state='testing', families=('deli',)))
+        self.assertIn('接口已识别', window.deli_item.text())
+        self.assertIn('接口未识别', window.device_item.text())
+        window.tray.hide(); self.app.removeEventFilter(window); window.deleteLater()
+        self.app.processEvents()
+
     def test_feedback_frontmost_keys_close_and_bounded_history(self):
         with patch.object(Window, 'refresh_startup'):
             window = Window(self.app, icon(), preview=True)

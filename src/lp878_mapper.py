@@ -1,4 +1,4 @@
-"""LP878-only Interception mapper. No firmware writes. Python 3 x64 / Windows."""
+"""LP878 and Deli Interception mapper. No firmware writes. Python 3 x64 / Windows."""
 import argparse
 import ctypes as C
 from ctypes import wintypes as W
@@ -11,11 +11,21 @@ import threading
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / "runtime"
 TARGET = 'VID_2B89&PID_0043'
+DELI_TARGET = 'VID_45A8&PID_1701'
+
+
+def device_family(identity):
+    if TARGET in identity:
+        return 'ugreen'
+    if DELI_TARGET in identity and 'MI_00' in identity:
+        return 'deli'
+    return None
 
 
 class Mapping:
-    def __init__(self, emit, feedback=None):
+    def __init__(self, emit, feedback=None, family="ugreen"):
         self.emit = emit
+        self.family = family
         self.feedback = feedback or (lambda *args: None)
         self.alt = False
         self.down = set()
@@ -27,7 +37,28 @@ class Mapping:
         self.upper_until = 0
         self.emit('RESET ' + reason)
 
+    def deli_key(self, code, state):
+        up, ext = bool(state & 1), bool(state & 2)
+        if code == 0x38 and not ext:
+            self.alt = not up
+            self.down.clear()
+            return
+        action = {(0x49, True): 'ESC', (0x51, True): 'TOGGLE',
+                  (0x0F, False): 'TAB_ENTER', (0x1C, False): 'ENTER'}.get((code, ext))
+        if action:
+            if not up and not self.alt:
+                self.down.add((code, ext))
+            elif up:
+                pressed = (code, ext) in self.down
+                self.down.discard((code, ext))
+                if pressed and not self.alt:
+                    self.emit(action)
+        # Device-generated Esc, B and Alt macros are consumed without output.
+
     def key(self, code, state, now):
+        if self.family == 'deli':
+            self.deli_key(code, state)
+            return
         up, ext = bool(state & 1), bool(state & 2)
         if code == 0x38 and not ext:
             if not up and not self.alt and now >= self.upper_until:
@@ -106,7 +137,7 @@ class Driver:
         result = {}
         for i in range(1, 11):
             hw = self.identity(i)
-            if TARGET in hw:
+            if device_family(hw):
                 result[i] = hw
         return result
 
@@ -158,7 +189,7 @@ def receiver_present():
         size = W.UINT(1024)
         name = C.create_unicode_buffer(size.value)
         user.GetRawInputDeviceInfoW(d.handle, 0x20000007, name, C.byref(size))
-        if TARGET in name.value.upper():
+        if device_family(name.value.upper()):
             return True
     return False
 
@@ -184,7 +215,7 @@ class Sender:
 
     def release(self):
         failures = []
-        for vk in (0x5B, 0x11, 0x10, 0x0D, 0x1B):
+        for vk in (0x5B, 0x11, 0x10, 0x0D, 0x1B, 0x09):
             if vk in self.owned:
                 try:
                     self.key(vk, True)
@@ -200,6 +231,10 @@ class Sender:
             if action in ('ESC', 'ENTER'):
                 vk = 0x1B if action == 'ESC' else 0x0D
                 self.key(vk); self.key(vk, True)
+            elif action == 'TAB_ENTER':
+                self.key(0x09); self.key(0x09, True)
+                time.sleep(.05)
+                self.key(0x0D); self.key(0x0D, True)
             elif action == 'TOGGLE':
                 self.key(0x10); self.key(0x11); self.key(0x5B)
                 time.sleep(.04)
@@ -212,7 +247,7 @@ class Sender:
 
 
 class Engine:
-    """One worker thread, one device family. GUI receives bounded structured events."""
+    """One worker thread, independent state per keyboard interface. GUI receives bounded structured events."""
     def __init__(self, notify, live=True):
         self.notify = notify
         self.stop = threading.Event()
@@ -221,6 +256,8 @@ class Engine:
         if not live:
             self.testing.set()
         self.last_status = None
+        self.active_family = "ugreen"
+        self.families = ()
         self.driver = None
         self.sender = None
         RUNTIME.mkdir(exist_ok=True)
@@ -236,10 +273,10 @@ class Engine:
         self.notify(event)
 
     def status(self, connection, state, detail=''):
-        value = (connection, state, detail)
+        value = (connection, state, detail, self.families)
         if value != self.last_status:
             self.last_status = value
-            self.publish(dict(kind='status', connected=connection, state=state, detail=detail))
+            self.publish(dict(kind='status', connected=connection, state=state, detail=detail, families=self.families))
 
     def feedback(self, button, gesture, result):
         self.publish(dict(kind='action', button=button, gesture=gesture, result=result, action='NONE'))
@@ -247,7 +284,9 @@ class Engine:
     def action(self, action):
         if action.startswith('RESET'):
             return
-        button = {'ESC': 'top', 'ENTER': 'up', 'TOGGLE': 'down'}[action]
+        button = ({'ESC': 'deli_up', 'ENTER': 'deli_enter', 'TOGGLE': 'deli_down',
+                   'TAB_ENTER': 'deli_tab'} if self.active_family == 'deli' else
+                  {'ESC': 'top', 'ENTER': 'up', 'TOGGLE': 'down'})[action]
         if self.paused.is_set() or self.stop.is_set():
             result = '未执行：映射已暂停'
         elif self.testing.is_set():
@@ -272,7 +311,7 @@ class Engine:
             self.status(None, 'error', '已有映射进程运行，请先停止旧版脚本')
             self.publish(dict(kind='stopped'))
             return
-        mapping = Mapping(self.action, self.feedback)
+        mappings = {}
         targets, applied, mode = {}, {}, None
         check_at = 0
         connected = None
@@ -282,7 +321,8 @@ class Engine:
                 now = time.monotonic()
                 desired_mode = (self.paused.is_set(), self.testing.is_set())
                 if desired_mode != mode:
-                    mapping.reset('mode changed')
+                    for mapping in mappings.values():
+                        mapping.reset('mode changed')
                     mode = desired_mode
                     check_at = 0
                 if now >= check_at:
@@ -292,7 +332,8 @@ class Engine:
                         if self.driver:
                             self.driver.close(); self.driver = None
                         targets, applied = {}, {}
-                        mapping.reset('disconnected')
+                        mappings.clear()
+                        self.families = ()
                         self.status(connected, 'waiting', '等待接收器接入' if connected is False else '设备枚举暂不可用')
                     else:
                         if not self.driver:
@@ -304,8 +345,10 @@ class Engine:
                                 continue
                         current = self.driver.discover()
                         if current != targets:
-                            mapping.reset('device changed')
+                            mappings = {i: Mapping(self.action, self.feedback, device_family(hw))
+                                        for i, hw in current.items()}
                             targets = current
+                            self.families = tuple(sorted({device_family(hw) for hw in current.values()}))
                         if not targets:
                             self.driver.close(); self.driver = None
                             applied = {}
@@ -327,10 +370,12 @@ class Engine:
                         self.driver.forward(device, stroke)
                         self.driver.close(); self.driver = None
                         targets, applied = {}, {}
-                        mapping.reset('identity changed')
+                        mappings.clear()
+                        self.families = ()
                         check_at = 0
                         continue
-                    mapping.key(stroke.code, stroke.state, time.monotonic())
+                    self.active_family = device_family(targets[device])
+                    mappings[device].key(stroke.code, stroke.state, time.monotonic())
         except Exception as exc:
             self.paused.set()
             self.status(connected, 'error', str(exc))
