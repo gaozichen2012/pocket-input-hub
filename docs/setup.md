@@ -14,7 +14,7 @@ Windows + Python 3 x64。先执行 `scripts/fetch-interception.ps1`，校验通�
 
 运行方式见根目录 README；原始依赖已在本机安装，无需为本次仓库整理重复安装。
 
-先运行 `scripts/stop.ps1` 等待进程退出，再执行驱动卸载：
+桌面版先从托盘“退出”，CLI 可运行 `scripts/stop.ps1`。确认映射退出后再执行驱动卸载：
 
 ```powershell
 & '.\deps\Interception\command line installer\install-interception.exe' /uninstall
@@ -22,3 +22,5 @@ Windows + Python 3 x64。先执行 `scripts/fetch-interception.ps1`，校验通�
 
 卸载后按实际状态重启确认，核对原过滤项仍保留。
 不要强杀映射进程；正常停止会释放未释放的模拟键、取消目标接口过滤。
+
+桌面依赖：`scripts/setup-desktop.ps1`；桌面入口：`scripts/create-shortcut.ps1`；登录启动：`scripts/configure-startup.ps1`。后两项仅作用于当前用户。移除前运行 `scripts/configure-startup.ps1 -Disable` 并删除桌面 `Tom Input Hub.lnk`。更新 Python 代码无需重新安装驱动。

@@ -1,48 +1,47 @@
 # tom-input-hub
 
-个人输入设备映射工具。目前只实现 Windows 上的绿联 LP878，不预建多设备框架。Interception 是第三方驱动，本仓库管理其来源及使用方式，不包含自研内核驱动。
+个人输入设备映射工具。Python + PySide6 桌面面板，目前支持 Windows 上的绿联 LP878。Interception 是第三方驱动，本仓库管理其来源和使用方式，不包含自研内核驱动。
 
-## 当前功能
+## 按键
 
 | LP878 按键 | 短按 | 长按 |
 | --- | --- | --- |
 | 顶部屏幕键 | Esc | 无功能 |
 | 上翻 ▲ | Enter | 无功能 |
-| 下翻 ▼ | Ctrl+Win+Shift，切换录音 | 无功能 |
+| 下翻 ▼ | Ctrl+Win+Shift，微信输入法语音切换 | 无功能 |
 
-按 `VID_2B89 / PID_0043` 识别目标键盘接口，拦截原按键；不设置普通键盘和鼠标过滤。发送 Enter 的实际效果由前台应用决定；录音需语音软件配置上述快捷键。
+仅匹配 VID_2B89/PID_0043 键盘接口，不过滤普通键盘和鼠标。Enter 的效果取决于前台应用。微信输入法需要运行并启用对应快捷键；面板只确认发送结果，不推断录音状态。
 
-## 使用
+## 桌面使用
 
-要求 Windows、Python 3 x64、已可用的 Interception v1.0.1 驱动。
+要求 Windows、Python 3 x64、可用的 Interception v1.0.1 驱动。本机已安装，无需重复安装。
 
 ```powershell
-# 在仓库根目录执行；仅下载依赖，不安装驱动
+# 新环境：下载依赖（不安装驱动），安装桌面依赖
 .\scripts\fetch-interception.ps1
-# 检查映射逻辑，不拦截设备、不发送按键
-python -m unittest discover -s tests -v
-# 设备级模拟：拦截原键，但不发送替代快捷键
-.\scripts\start.ps1 -DryRun -Seconds 180
-# 实际映射，默认 8 小时后退出
-.\scripts\start.ps1
-# 在另一窗口停止
-.\scripts\stop.ps1
+.\scripts\setup-desktop.ps1
+# 创建桌面入口与当前用户登录启动
+.\scripts\create-shortcut.ps1
+.\scripts\configure-startup.ps1
+# 或双击桌面 Tom Input Hub
+.\scripts\desktop.ps1
+# 相关自动化检查
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-日志和停止标记存放在 `runtime/`；依赖存放在 `deps/`，均不提交 Git。
-断连时程序退出，重新插入后需重新启动。尚未实现自动重连、长期驻留或登录自启动。
+- 面板只读显示映射、接收器状态、按键反馈和最近操作。选择设备仅切换查看对象。
+- 默认真实模式，面板前台也发送真实动作；测试模式拦截原键但不发替代键；暂停映射恢复设备原键。
+- 关闭窗口驻留托盘，托盘“退出”才停止映射。没有接收器时后台等待，插回自动重新识别。
+- 登录后静默运行，无固定退出时限。设置页可关闭登录启动；测试/暂停状态不跨进程保存。
+- 激光键未观察到电脑事件，保持设备自身功能，面板不显示虚假反馈。
+- 日志仅记录设备操作和状态，自动轮转。runtime/、deps/、.venv/ 不提交 Git。
 
-## 结构与记录
+诊断 CLI：`scripts/start.ps1 -DryRun -Seconds 180`；真实模式省略 DryRun；Seconds 0 表示不限时。CLI 与桌面版不能同时占用驱动。`scripts/stop.ps1` 停止映射但不关闭面板，可点“重新连接”恢复。
 
-- `src/`：现有 LP878 实现。
-- `devices/ugreen-lp878/`：设备键码、当前配置与边界。
-- `scripts/`：依赖下载、启动和停止。
-- `tests/`：已记录按键序列回归。
-- `docs/setup.md`：安装和卸载。
-- `docs/validation.md`：历史验证与未验证项。
-- `docs/autostart-plan.md`：尚未实施的自启动建议。
-- `docs/third-party.md`：第三方来源、版本、校验值和许可。
+## 结构与边界
 
-当前 Esc 版通过逻辑检查，尚未设备实测。历史版的设备级拦截由用户确认正常；实际录音/转写业务验收尚未取得用户结论。详见验证记录。
+src/ 包含桌面界面及映射引擎；devices/ugreen-lp878/ 记录键码；scripts/ 管理依赖、启动和停止；tests/ 保存必要回归；docs/ 保存安装、验证、启动与第三方信息。第二个设备接入后再按实际需要抽取共用代码。
 
-只增加已有设备所需实现。第二个设备加入时再根据实际共用逻辑决定是否抽取代码。
+接收器在线不代表笔电量或无线链路在线。普通键盘修饰键按住时跳过映射动作，避免污染组合键；并发按键竞态、管理员应用、实际微信语音与跨登录行为仍需实测。具体证据见 docs/validation.md。
+
+移动仓库后须重新生成快捷方式和登录任务。完整回退见 docs/setup.md。

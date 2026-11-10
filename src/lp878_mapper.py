@@ -4,6 +4,9 @@ import ctypes as C
 from ctypes import wintypes as W
 from pathlib import Path
 import time
+import logging
+from logging.handlers import RotatingFileHandler
+import threading
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / "runtime"
@@ -11,19 +14,24 @@ TARGET = 'VID_2B89&PID_0043'
 
 
 class Mapping:
-    def __init__(self, emit):
+    def __init__(self, emit, feedback=None):
         self.emit = emit
+        self.feedback = feedback or (lambda *args: None)
         self.alt = False
         self.down = set()
+        self.upper_until = 0
 
     def reset(self, reason):
         self.alt = False
         self.down.clear()
+        self.upper_until = 0
         self.emit('RESET ' + reason)
 
     def key(self, code, state, now):
         up, ext = bool(state & 1), bool(state & 2)
         if code == 0x38 and not ext:
+            if not up and not self.alt and now >= self.upper_until:
+                self.feedback('top', '长按', '无操作')
             self.alt = not up
             # Top-button long press emits Alt plus repeated Tab. Never map these.
             self.down.discard(0x0F)
@@ -39,6 +47,12 @@ class Mapping:
                 self.down.discard(code)
                 if pressed and not self.alt:
                     self.emit(action)
+        if not up and code in (0x01, 0x5B, 0x5C, 0x3F):
+            if now >= self.upper_until:
+                self.feedback('up', '长按', '无操作')
+            self.upper_until = now + .5
+        if not up and code == 0x30:
+            self.feedback('down', '长按', '无操作')
         # Consume all other presenter strokes, including its long-press macros.
 
 
@@ -59,126 +73,298 @@ class Input(C.Structure):
     _fields_ = [('type', W.DWORD), ('u', InputUnion)]
 
 
+class Driver:
+    """Thin binding to the existing Interception API; never installs a driver."""
+    def __init__(self):
+        self.lib = C.CDLL(str(ROOT / 'deps/interception/library/x64/interception.dll'))
+        self.predicate_type = C.CFUNCTYPE(C.c_int, C.c_int)
+        signatures = {
+            'create_context': ([], C.c_void_p),
+            'destroy_context': ([C.c_void_p], None),
+            'get_hardware_id': ([C.c_void_p, C.c_int, C.c_void_p, C.c_uint], C.c_uint),
+            'set_filter': ([C.c_void_p, self.predicate_type, C.c_ushort], None),
+            'get_filter': ([C.c_void_p, C.c_int], C.c_ushort),
+            'wait_with_timeout': ([C.c_void_p, C.c_uint], C.c_int),
+            'receive': ([C.c_void_p, C.c_int, C.POINTER(Stroke), C.c_uint], C.c_int),
+            'send': ([C.c_void_p, C.c_int, C.POINTER(Stroke), C.c_uint], C.c_int),
+        }
+        for name, (args, result) in signatures.items():
+            fn = getattr(self.lib, 'interception_' + name)
+            fn.argtypes, fn.restype = args, result
+        self.ctx = self.lib.interception_create_context()
+        if not self.ctx:
+            raise RuntimeError('驱动尚不可用，请检查安装状态或重新插拔接收器')
+        self.targets = {}
+        self.predicate = self.predicate_type(lambda i: int(i in self.targets))
+
+    def identity(self, device):
+        buf = C.create_unicode_buffer(1024)
+        n = self.lib.interception_get_hardware_id(self.ctx, device, buf, C.sizeof(buf))
+        return buf.value.upper() if n else ''
+
+    def discover(self):
+        result = {}
+        for i in range(1, 11):
+            hw = self.identity(i)
+            if TARGET in hw:
+                result[i] = hw
+        return result
+
+    def filter(self, targets):
+        # Clear only the interfaces previously owned by this context.
+        self.lib.interception_set_filter(self.ctx, self.predicate, 0)
+        self.targets = dict(targets)
+        self.lib.interception_set_filter(self.ctx, self.predicate, 0xFFFF)
+
+    def read(self):
+        device = self.lib.interception_wait_with_timeout(self.ctx, 25)
+        if not device:
+            return None
+        stroke = Stroke()
+        if self.lib.interception_receive(self.ctx, device, C.byref(stroke), 1) != 1:
+            raise RuntimeError('读取设备输入失败')
+        return device, stroke
+
+    def forward(self, device, stroke):
+        if self.lib.interception_send(self.ctx, device, C.byref(stroke), 1) != 1:
+            raise RuntimeError('非目标输入转发失败')
+
+    def close(self):
+        if self.ctx:
+            try:
+                self.filter({})
+            finally:
+                self.lib.interception_destroy_context(self.ctx)
+                self.ctx = None
+
+
+def receiver_present():
+    """Read Windows Raw Input enumeration; no keyboard hooks or interception."""
+    class Device(C.Structure):
+        _fields_ = [('handle', W.HANDLE), ('type', W.DWORD)]
+    user = C.WinDLL('user32', use_last_error=True)
+    user.GetRawInputDeviceList.argtypes = [C.POINTER(Device), C.POINTER(W.UINT), W.UINT]
+    user.GetRawInputDeviceList.restype = W.UINT
+    user.GetRawInputDeviceInfoW.argtypes = [W.HANDLE, W.UINT, C.c_void_p, C.POINTER(W.UINT)]
+    user.GetRawInputDeviceInfoW.restype = W.UINT
+    count = W.UINT()
+    if user.GetRawInputDeviceList(None, C.byref(count), C.sizeof(Device)) == 0xFFFFFFFF:
+        return None
+    devices = (Device * count.value)()
+    n = user.GetRawInputDeviceList(devices, C.byref(count), C.sizeof(Device))
+    if n == 0xFFFFFFFF:
+        return None
+    for d in devices[:n]:
+        size = W.UINT(1024)
+        name = C.create_unicode_buffer(size.value)
+        user.GetRawInputDeviceInfoW(d.handle, 0x20000007, name, C.byref(size))
+        if TARGET in name.value.upper():
+            return True
+    return False
+
+
+class Sender:
+    def __init__(self):
+        self.user = C.WinDLL('user32', use_last_error=True)
+        self.user.SendInput.argtypes = [W.UINT, C.POINTER(Input), C.c_int]
+        self.user.SendInput.restype = W.UINT
+        self.user.GetAsyncKeyState.argtypes = [C.c_int]
+        self.user.GetAsyncKeyState.restype = C.c_short
+        self.owned = set()
+
+    def key(self, vk, up=False):
+        if not up:
+            self.owned.add(vk)
+        event = Input(type=1)
+        event.u.ki = KeyboardInput(vk, 0, 2 if up else 0, 0, 0)
+        if self.user.SendInput(1, C.byref(event), C.sizeof(event)) != 1:
+            raise RuntimeError('快捷键发送失败，请检查前台应用权限')
+        if up:
+            self.owned.discard(vk)
+
+    def release(self):
+        failures = []
+        for vk in (0x5B, 0x11, 0x10, 0x0D, 0x1B):
+            if vk in self.owned:
+                try:
+                    self.key(vk, True)
+                except Exception as exc:
+                    failures.append(str(exc))
+        if failures:
+            raise RuntimeError('; '.join(failures))
+
+    def send(self, action):
+        if any(self.user.GetAsyncKeyState(k) & 0x8000 for k in (0x10, 0x11, 0x12, 0x5B, 0x5C)):
+            return '未执行：键盘组合键正在使用'
+        try:
+            if action in ('ESC', 'ENTER'):
+                vk = 0x1B if action == 'ESC' else 0x0D
+                self.key(vk); self.key(vk, True)
+            elif action == 'TOGGLE':
+                self.key(0x10); self.key(0x11); self.key(0x5B)
+                time.sleep(.04)
+                self.key(0x5B, True); self.key(0x11, True); self.key(0x10, True)
+            else:
+                raise ValueError('未知动作')
+            return '快捷键已发送'
+        finally:
+            self.release()
+
+
+class Engine:
+    """One worker thread, one device family. GUI receives bounded structured events."""
+    def __init__(self, notify, live=True):
+        self.notify = notify
+        self.stop = threading.Event()
+        self.paused = threading.Event()
+        self.testing = threading.Event()
+        if not live:
+            self.testing.set()
+        self.last_status = None
+        self.driver = None
+        self.sender = None
+        RUNTIME.mkdir(exist_ok=True)
+        self.logger = logging.getLogger('tom-input-hub')
+        self.logger.setLevel(logging.INFO)
+        if not self.logger.handlers:
+            handler = RotatingFileHandler(RUNTIME / 'mapper.log', maxBytes=512000, backupCount=2, encoding='utf-8')
+            handler.setFormatter(logging.Formatter('%(asctime)s %(message)s'))
+            self.logger.addHandler(handler)
+
+    def publish(self, event):
+        self.logger.info('%s', event)
+        self.notify(event)
+
+    def status(self, connection, state, detail=''):
+        value = (connection, state, detail)
+        if value != self.last_status:
+            self.last_status = value
+            self.publish(dict(kind='status', connected=connection, state=state, detail=detail))
+
+    def feedback(self, button, gesture, result):
+        self.publish(dict(kind='action', button=button, gesture=gesture, result=result, action='NONE'))
+
+    def action(self, action):
+        if action.startswith('RESET'):
+            return
+        button = {'ESC': 'top', 'ENTER': 'up', 'TOGGLE': 'down'}[action]
+        if self.paused.is_set() or self.stop.is_set():
+            result = '未执行：映射已暂停'
+        elif self.testing.is_set():
+            result = '测试模式 · 未发送快捷键'
+        else:
+            try:
+                result = self.sender.send(action)
+            except Exception as exc:
+                self.publish(dict(kind='action', button=button, gesture='短按', action=action, result=str(exc)))
+                raise
+        self.publish(dict(kind='action', button=button, gesture='短按', action=action, result=result))
+
+    def run(self):
+        kernel = C.WinDLL('kernel32', use_last_error=True)
+        kernel.CreateMutexW.argtypes = [C.c_void_p, W.BOOL, W.LPCWSTR]
+        kernel.CreateMutexW.restype = W.HANDLE
+        kernel.CloseHandle.argtypes = [W.HANDLE]
+        mutex = kernel.CreateMutexW(None, False, 'Local\\LP878Mapper')
+        if not mutex or C.get_last_error() == 183:
+            if mutex:
+                kernel.CloseHandle(mutex)
+            self.status(None, 'error', '已有映射进程运行，请先停止旧版脚本')
+            self.publish(dict(kind='stopped'))
+            return
+        mapping = Mapping(self.action, self.feedback)
+        targets, applied, mode = {}, {}, None
+        check_at = 0
+        connected = None
+        try:
+            self.sender = Sender()
+            while not self.stop.is_set() and not (RUNTIME / 'STOP').exists():
+                now = time.monotonic()
+                desired_mode = (self.paused.is_set(), self.testing.is_set())
+                if desired_mode != mode:
+                    mapping.reset('mode changed')
+                    mode = desired_mode
+                    check_at = 0
+                if now >= check_at:
+                    check_at = now + 1
+                    connected = receiver_present()
+                    if not connected:
+                        if self.driver:
+                            self.driver.close(); self.driver = None
+                        targets, applied = {}, {}
+                        mapping.reset('disconnected')
+                        self.status(connected, 'waiting', '等待接收器接入' if connected is False else '设备枚举暂不可用')
+                    else:
+                        if not self.driver:
+                            try:
+                                self.driver = Driver()
+                            except (OSError, RuntimeError) as exc:
+                                self.status(True, 'error', str(exc))
+                                self.stop.wait(1)
+                                continue
+                        current = self.driver.discover()
+                        if current != targets:
+                            mapping.reset('device changed')
+                            targets = current
+                        if not targets:
+                            self.driver.close(); self.driver = None
+                            applied = {}
+                            self.status(True, 'preparing', '正在等待驱动识别键盘接口')
+                        else:
+                            wanted = {} if self.paused.is_set() else targets
+                            if wanted != applied:
+                                self.driver.filter(wanted)
+                                applied = dict(wanted)
+                            state = 'paused' if mode[0] else 'testing' if mode[1] else 'running'
+                            self.status(True, state)
+                if not self.driver or not applied:
+                    self.stop.wait(.1)
+                    continue
+                item = self.driver.read()
+                if item:
+                    device, stroke = item
+                    if device not in targets or self.driver.identity(device) != targets[device]:
+                        self.driver.forward(device, stroke)
+                        self.driver.close(); self.driver = None
+                        targets, applied = {}, {}
+                        mapping.reset('identity changed')
+                        check_at = 0
+                        continue
+                    mapping.key(stroke.code, stroke.state, time.monotonic())
+        except Exception as exc:
+            self.paused.set()
+            self.status(connected, 'error', str(exc))
+        finally:
+            try:
+                if self.sender:
+                    self.sender.release()
+            except Exception as exc:
+                self.status(connected, 'error', str(exc))
+            finally:
+                try:
+                    if self.driver:
+                        self.driver.close()
+                finally:
+                    kernel.CloseHandle(mutex)
+                    self.publish(dict(kind='stopped'))
 
 
 def run(args):
-    if C.sizeof(C.c_void_p) != 8:
-        raise RuntimeError('64-bit Python required')
-    user = C.WinDLL('user32', use_last_error=True)
-    kernel = C.WinDLL('kernel32', use_last_error=True)
-    kernel.CreateMutexW.argtypes = [C.c_void_p, W.BOOL, W.LPCWSTR]
-    kernel.CreateMutexW.restype = W.HANDLE
-    kernel.CloseHandle.argtypes = [W.HANDLE]
-    mutex = kernel.CreateMutexW(None, False, 'Local\\LP878Mapper')
-    if not mutex or C.get_last_error() == 183:
-        raise RuntimeError('Mapper already running, or mutex unavailable')
-    user.SendInput.argtypes = [W.UINT, C.POINTER(Input), C.c_int]
-    user.SendInput.restype = W.UINT
-    user.GetAsyncKeyState.argtypes = [C.c_int]
-    user.GetAsyncKeyState.restype = C.c_short
-    lib = C.CDLL(str(ROOT / 'deps/interception/library/x64/interception.dll'))
-    lib.interception_create_context.restype = C.c_void_p
-    lib.interception_destroy_context.argtypes = [C.c_void_p]
-    predtype = C.CFUNCTYPE(C.c_int, C.c_int)
-    lib.interception_set_filter.argtypes = [C.c_void_p, predtype, C.c_ushort]
-    lib.interception_get_hardware_id.argtypes = [C.c_void_p, C.c_int, C.c_void_p, C.c_uint]
-    lib.interception_wait_with_timeout.argtypes = [C.c_void_p, C.c_uint]
-    lib.interception_receive.argtypes = [C.c_void_p, C.c_int, C.POINTER(Stroke), C.c_uint]
-    lib.interception_send.argtypes = [C.c_void_p, C.c_int, C.POINTER(Stroke), C.c_uint]
-    ctx = lib.interception_create_context()
-    if not ctx:
-        raise RuntimeError('Interception not available. No keys intercepted.')
-    RUNTIME.mkdir(exist_ok=True)
-    log = (RUNTIME / 'mapper.log').open('a', encoding='utf-8', buffering=1)
-    owned = set()
-    def report(s):
-        line = time.strftime('%Y-%m-%d %H:%M:%S') + ' ' + s
-        print(line, flush=True)
-        log.write(line + '\n')
-    def identity(dev):
-        b = C.create_unicode_buffer(1024)
-        n = lib.interception_get_hardware_id(ctx, dev, b, C.sizeof(b))
-        return b.value.upper() if n else ''
-    def key(vk, up=False):
-        if not up:
-            owned.add(vk)
-        item = Input(type=1)
-        item.u.ki = KeyboardInput(vk, 0, 2 if up else 0, 0, 0)
-        if user.SendInput(1, C.byref(item), C.sizeof(item)) != 1:
-            raise RuntimeError('SendInput failed; stopping and releasing keys')
-        if up:
-            owned.discard(vk)
-    def release():
-        for vk in (0x10, 0x5B, 0x11, 0x0D, 0x1B):
-            if vk in owned:
-                try:
-                    key(vk, True)
-                except Exception as e:
-                    report(str(e))
-    def emit(action):
-        report(('LIVE ' if args.live else 'DRY ') + action)
-        if not args.live:
-            return True
-        if action.startswith('RESET'):
-            return True
-        if any(user.GetAsyncKeyState(v) & 0x8000 for v in (0x10, 0x11, 0x12, 0x5B, 0x5C)):
-            report('SKIPPED: modifier already held; release keyboard modifiers first')
-            return False
-        if action == 'ENTER':
-            key(0x0D); key(0x0D, True)
-        elif action == 'ESC':
-            key(0x1B); key(0x1B, True)
-        elif action == 'TOGGLE':
-            # Shift first avoids transient Ctrl+Win hold-mode activation on entry.
-            key(0x10); key(0x11); key(0x5B)
-            time.sleep(.04)
-            key(0x5B, True); key(0x11, True); key(0x10, True)
-        return True
-    targets = {i: identity(i) for i in range(1, 11) if TARGET in identity(i)}
-    mapping = Mapping(emit)
-    predicate = predtype(lambda dev: int(dev in targets))
+    engine = Engine(print, live=args.live)
+    timer = threading.Timer(args.seconds, engine.stop.set) if args.seconds > 0 else None
+    if timer:
+        timer.start()
     try:
-        if not targets:
-            raise RuntimeError('LP878 not found; no filters enabled')
-        for dev, hw in targets.items():
-            report('TARGET %d %s' % (dev, hw))
-        lib.interception_set_filter(ctx, predicate, 0xFFFF)
-        report('READY ' + ('LIVE' if args.live else 'DRY') + '; stop file: STOP; automatic stop %ds' % args.seconds)
-        start = check = time.monotonic()
-        while time.monotonic() - start < args.seconds:
-            if (RUNTIME / 'STOP').exists():
-                report('STOP requested')
-                break
-            now = time.monotonic()
-            if now - check >= .5:
-                check = now
-                if any(identity(i) != hw for i, hw in targets.items()):
-                    report('Device changed/disconnected; stopping')
-                    break
-            dev = lib.interception_wait_with_timeout(ctx, 20)
-            if not dev:
-                continue
-            stroke = Stroke()
-            if lib.interception_receive(ctx, dev, C.byref(stroke), 1) != 1:
-                raise RuntimeError('Failed to receive stroke')
-            if dev not in targets or identity(dev) != targets[dev]:
-                lib.interception_send(ctx, dev, C.byref(stroke), 1)
-                report('Non-target/device changed; stopping without mapping')
-                break
-            mapping.key(stroke.code, stroke.state, time.monotonic())
+        engine.run()
+    except KeyboardInterrupt:
+        engine.stop.set()
     finally:
-        mapping.reset('exit')
-        release()
-        lib.interception_set_filter(ctx, predicate, 0)
-        lib.interception_destroy_context(ctx)
-        kernel.CloseHandle(mutex)
-        report('STOPPED; presenter filters removed')
-        log.close()
+        if timer:
+            timer.cancel()
 
 
 if __name__ == '__main__':
-    p = argparse.ArgumentParser()
-    p.add_argument('--live', action='store_true', help='send actual shortcuts; default dry-run')
-    p.add_argument('--seconds', type=int, default=300)
-    args = p.parse_args()
-    run(args)
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--live', action='store_true')
+    parser.add_argument('--seconds', type=int, default=300, help='0 = until stopped')
+    run(parser.parse_args())
