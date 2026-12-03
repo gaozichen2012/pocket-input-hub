@@ -17,6 +17,22 @@ class DesktopTests(unittest.TestCase):
         cls.app.setQuitOnLastWindowClosed(False)
         cls.app.setStyleSheet(STYLE)
 
+    def test_dji_selection_and_feedback(self):
+        with patch.object(Window, 'refresh_startup'):
+            window = Window(self.app, icon(), preview=True)
+        window.devices.setCurrentRow(2)
+        self.assertEqual(window.device_title.text(), '大疆 Mic Mini')
+        self.assertFalse(window.rows['dji_link'].isHidden())
+        self.assertTrue(window.rows['top'].isHidden())
+        self.assertTrue(window.rows['deli_down'].isHidden())
+        window.on_event(dict(kind='action', button='dji_link', gesture='短按',
+                             action='TOGGLE', result='测试模式'))
+        self.assertIn('语音切换', window.results['dji_link'].text())
+        window.on_event(dict(kind='status', connected=True, state='running', families=('dji',)))
+        self.assertIn('接口已识别', window.dji_item.text())
+        window.tray.hide(); self.app.removeEventFilter(window); window.deleteLater()
+        self.app.processEvents()
+
     def test_deli_selection_and_feedback(self):
         with patch.object(Window, 'refresh_startup'):
             window = Window(self.app, icon(), preview=True)

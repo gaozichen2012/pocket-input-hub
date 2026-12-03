@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from lp878_mapper import Mapping, Sender, device_family
+from lp878_mapper import Driver, Mapping, Sender, device_family
 
 class DeliTests(unittest.TestCase):
     def test_short_presses_repeat_and_orphan_release(self):
@@ -13,7 +13,26 @@ class DeliTests(unittest.TestCase):
             m.key(code,flag|1,0)
             m.key(code,flag,1); m.key(code,flag,1.1)
             m.key(code,flag|1,1.2); m.key(code,flag|1,1.3)
-        self.assertEqual(events, ['ESC','TOGGLE','TAB_ENTER','ENTER'])
+        self.assertEqual(events, ['ESC','LEFT_CTRL_SHIFT_WIN','TAB_ENTER','ENTER'])
+
+    def test_left_ctrl_shift_win_driver_tap(self):
+        driver = Driver.__new__(Driver)
+        driver.ctx, driver.lib = 1, Mock()
+        sequence = [(0x1d, 0), (0x2a, 0), (0x5b, 2), (0x5b, 3), (0x2a, 1), (0x1d, 1)]
+        for count, cleanup in enumerate([[], [0x1d], [0x2a, 0x1d], [0x5b, 0x2a, 0x1d], [0x2a, 0x1d], [0x1d], []]):
+            with self.subTest(count=count), patch.object(driver, 'forward') as release:
+                driver.lib.interception_send.return_value = count
+                if count == 6:
+                    driver.tap_left_ctrl_shift_win(7)
+                else:
+                    with self.assertRaises(RuntimeError):
+                        driver.tap_left_ctrl_shift_win(7)
+                ctx, device, strokes, size = driver.lib.interception_send.call_args.args
+                self.assertEqual((ctx, device, size), (1, 7, 6))
+                self.assertEqual([(s.code, s.state) for s in strokes], sequence)
+                self.assertEqual([(dev, s.code, s.state) for dev, s in
+                                  (call.args for call in release.call_args_list)],
+                                 [(7, code, 3 if code == 0x5b else 1) for code in cleanup])
 
     def test_long_macros_and_reset(self):
         events=[]; m=Mapping(events.append,family='deli')

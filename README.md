@@ -1,6 +1,6 @@
 # pocket-input-hub
 
-个人输入设备映射工具。Python + PySide6 桌面面板，支持 Windows 上的绿联 LP878 和得力 NS100。Interception 是第三方驱动，本仓库管理其来源和使用方式，不包含自研内核驱动。
+个人输入设备映射工具。Python + PySide6 桌面面板，支持 Windows 上的绿联 LP878、得力 NS100 和大疆 Mic Mini。Interception 是第三方驱动，本仓库管理其来源和使用方式，不包含自研内核驱动。
 
 ## 按键
 
@@ -13,11 +13,15 @@
 | 得力按键 | 短按 | 长按宏 |
 | --- | --- | --- |
 | 上键 ▲ | Esc | 屏蔽 |
-| 下键 ▼ | Ctrl+Win+Shift，切换录音 | 屏蔽 |
+| 下键 ▼ | 左 Ctrl + 左 Shift + 左 Win，触发 Chatterfly 语音输入 | 屏蔽 |
 | 侧上 Tab | 先 Tab 松开，间隔 50 ms，再 Enter | 屏蔽 Alt/Tab |
 | 侧下 Enter | Enter | 屏蔽 Alt+F4 |
 
 仅匹配绿联 VID_2B89/PID_0043 和得力 VID_45A8/PID_1701/MI_00 键盘接口，不过滤普通键盘和鼠标。两种设备分别维护按键状态；暂停和测试模式对两种设备同时生效。得力长按采集有一段来源未明的独立 Enter，尚不能保证所有长按序列均不触发动作，详见 devices/deli-ns100/README.md。Enter 的效果取决于前台应用。微信输入法需要运行并启用对应快捷键；面板只确认发送结果，不推断录音状态。
+
+## 大疆 Mic Mini
+
+设备列表新增大疆 Mic Mini，连接键短按发送 Ctrl+Win+Shift，开始 / 结束微信输入法语音输入，不自动发送 Enter。通过 Windows Raw Input 监听已验证的 VID_2CA3/PID_4011 接口，无需新增驱动；暂停和测试模式同样生效。用户已授权：桌面软件运行期间全局屏蔽音量增加键（包括其他设备），音量减小、静音及音量滑块不受此按键规则影响；暂停映射仍保持此屏蔽，托盘退出后恢复。使用 Windows 键盘钩子，不安装新驱动。仅桌面版支持大疆，详见 devices/dji-mic-mini/README.md。
 
 ## 桌面使用
 

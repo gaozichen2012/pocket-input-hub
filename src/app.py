@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QHBoxLayout,
     QCheckBox, QSystemTrayIcon, QMenu, QStackedWidget, QScrollArea)
 
 from lp878_mapper import Engine, ROOT, RUNTIME
+from dji_input import DjiInput, VolumeUpBlocker
 
 TASK = 'PocketInputHub'
 SERVER = 'pocket-input-hub-desktop-v1'
@@ -102,6 +103,8 @@ class Window(QMainWindow):
         self.exiting = False
         self.thread = None
         self.engine = None
+        self.dji_input = None
+        self.volume_blocker = None
         self.connected = None
         self.last_press = None
         self.highlights = {}
@@ -133,6 +136,21 @@ class Window(QMainWindow):
             self.on_event(dict(kind='status', connected=False, state='waiting', detail='界面预览 · 未启动设备拦截'))
         else:
             self.start_engine()
+            try:
+                self.volume_blocker = VolumeUpBlocker()
+                self.engine.logger.info('全局音量增加键屏蔽已启用；音量减小、静音放行')
+            except OSError as exc:
+                self.add_log('音量增加键屏蔽失败：' + str(exc))
+                self.engine.logger.error('音量增加键屏蔽失败：%s', exc)
+            try:
+                self.dji_input = DjiInput(app, int(self.winId()), self.dji_click)
+                self.dji_timer = QTimer(self)
+                self.dji_timer.timeout.connect(self.check_dji)
+                self.dji_timer.start(1000)
+                self.check_dji()
+            except OSError as exc:
+                self.dji_item.setText('大疆 Mic Mini\n监听失败')
+                self.add_log('大疆监听失败：' + str(exc))
 
     def build_ui(self):
         root = QWidget(); root.setObjectName('root'); self.setCentralWidget(root)
@@ -144,7 +162,9 @@ class Window(QMainWindow):
         self.devices = QListWidget(); self.devices.setObjectName('devices')
         self.device_item = QListWidgetItem('绿联 LP878\n检查连接中')
         self.deli_item = QListWidgetItem('得力 NS100\n检查连接中')
+        self.dji_item = QListWidgetItem('大疆 Mic Mini\n检查连接中')
         self.devices.addItem(self.device_item); self.devices.addItem(self.deli_item)
+        self.devices.addItem(self.dji_item)
         self.devices.setCurrentRow(0)
         self.devices.currentRowChanged.connect(self.select_device)
         self.devices.itemClicked.connect(lambda _: self.pages.setCurrentIndex(0))
@@ -166,14 +186,15 @@ class Window(QMainWindow):
             ('up', '上翻键', '短按：确认 / 发送     长按：无功能', 'Enter'),
             ('down', '下翻键', '短按：微信输入法语音切换     长按：无功能', 'Ctrl + Win + Shift'),
             ('deli_up', '上键', '短按：取消 / 返回     长按：无功能', 'Esc'),
-            ('deli_down', '下键', '短按：微信输入法语音切换     长按：无功能', 'Ctrl + Win + Shift'),
+            ('deli_down', '下键', '短按：Chatterfly 语音输入     长按：无功能', '左 Ctrl + 左 Shift + 左 Win'),
             ('deli_tab', '侧上键 · Tab', '短按：先 Tab，再 Enter     长按宏：屏蔽', 'Tab → Enter'),
-            ('deli_enter', '侧下键 · Enter', '短按：确认     长按 Alt+F4：屏蔽', 'Enter')):
+            ('deli_enter', '侧下键 · Enter', '短按：确认     长按 Alt+F4：屏蔽', 'Enter'),
+            ('dji_link', '连接键', '短按：开始 / 结束微信输入法录音', 'Ctrl + Win + Shift')):
             row = QFrame(); row.setMinimumHeight(80); row.setObjectName('row'); row.setStyleSheet('QFrame#row {border-radius:9px;background:#ffffff;}')
             hl = QHBoxLayout(row); hl.setContentsMargins(12, 11, 12, 11)
             glyph = QLabel()
             shape = {'top': 'top', 'up': 'up', 'down': 'down', 'deli_up': 'up',
-                     'deli_down': 'down', 'deli_tab': 'tab', 'deli_enter': 'enter'}[name]
+                     'deli_down': 'down', 'deli_tab': 'tab', 'deli_enter': 'enter', 'dji_link': 'link'}[name]
             glyph.setPixmap(QIcon(str(ROOT / 'assets' / 'icons' / (shape + '.svg'))).pixmap(36, 36))
             glyph.setFixedSize(40, 40)
             glyph.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -183,8 +204,9 @@ class Window(QMainWindow):
             result = label('', 'muted'); result.hide(); vl.addWidget(result)
             hl.addLayout(vl, 1); key = label(shortcut, 'key'); key.setWordWrap(False); hl.addWidget(key, 0, Qt.AlignmentFlag.AlignVCenter)
             self.rows[name] = row; self.results[name] = result; info.addWidget(row)
-            row.setVisible(not name.startswith('deli_'))
-        info.addWidget(label('激光键由设备本身控制，暂不能显示按键反馈。', 'muted'))
+            row.setVisible(name in ('top', 'up', 'down'))
+        self.device_note = label('激光键由设备本身控制，暂不能显示按键反馈。', 'muted')
+        info.addWidget(self.device_note)
         layout.addWidget(panel)
         controls = QHBoxLayout()
         self.test = QCheckBox('测试模式'); self.test.setToolTip('拦截原按键，只显示交互，不发送快捷键。'); self.test.toggled.connect(self.set_testing)
@@ -223,9 +245,23 @@ class Window(QMainWindow):
 
     def select_device(self, index):
         self.pages.setCurrentIndex(0)
-        self.device_title.setText('得力 NS100' if index == 1 else '绿联 LP878')
+        self.device_title.setText(('绿联 LP878', '得力 NS100', '大疆 Mic Mini')[index])
         for name, row in self.rows.items():
-            row.setVisible(name.startswith('deli_') == (index == 1))
+            family = 2 if name.startswith('dji_') else 1 if name.startswith('deli_') else 0
+            row.setVisible(family == index)
+        self.device_note.setText('连接键切换录音，不自动发送。软件运行期间全局屏蔽音量增加键；音量减小、静音正常。'
+                                 if index == 2 else '激光键由设备本身控制，暂不能显示按键反馈。')
+
+    def dji_click(self):
+        if self.engine:
+            self.engine.dji_click()
+
+    def check_dji(self):
+        try:
+            self.engine.dji_connected = self.dji_input.present()
+        except OSError as exc:
+            self.engine.dji_connected = False
+            self.add_log('大疆接口检查失败：' + str(exc))
 
     def start_engine(self):
         self.engine = Engine(self.bridge.event.emit)
@@ -272,12 +308,12 @@ class Window(QMainWindow):
             self.connected = event['connected']
             connection = '接收器已连接' if self.connected is True else '接收器未连接' if self.connected is False else '连接状态待确认'
             families = event.get('families', ())
-            self.connection.setText('映射服务：' + connection + '  ·  暂停 / 测试对两台设备同时生效')
-            for family, item, title in (('ugreen', self.device_item, '绿联 LP878'), ('deli', self.deli_item, '得力 NS100')):
+            self.connection.setText('映射服务：' + connection + '  ·  暂停 / 测试对所有设备同时生效')
+            for family, item, title in (('ugreen', self.device_item, '绿联 LP878'), ('deli', self.deli_item, '得力 NS100'), ('dji', self.dji_item, '大疆 Mic Mini')):
                 item.setText(title + '\n' + ('接口已识别' if family in families else '接口未识别'))
             state = dict(waiting='等待设备', preparing='准备中', running='映射运行中', testing='测试模式', paused='已暂停', error='运行异常')[event['state']]
             self.set_badge(state, event['state'])
-            self.diagnostic.setText(event.get('detail') or (state + ' · 仅匹配绿联 / 得力目标键盘接口'))
+            self.diagnostic.setText(event.get('detail') or (state + ' · 绿联 / 得力键盘接口，大疆 HID 接口'))
             self.tray.setToolTip('Pocket Input Hub · ' + connection + ' · ' + state)
             self.add_log(state + (' · ' + event['detail'] if event.get('detail') else ''))
             self.pause.setEnabled(event['state'] not in ('error', 'preparing'))
@@ -287,8 +323,8 @@ class Window(QMainWindow):
         elif event['kind'] == 'action':
             self.last_press = time.monotonic()
             name = event['button']; title = {'top':'绿联顶部键','up':'绿联上翻键','down':'绿联下翻键',
-                'deli_up':'得力上键','deli_down':'得力下键','deli_tab':'得力侧上 Tab','deli_enter':'得力侧下 Enter'}[name]
-            action = {'ESC':'Esc', 'ENTER':'Enter', 'TOGGLE':'语音切换', 'TAB_ENTER':'Tab → Enter', 'NONE':'无操作'}[event['action']]
+                'deli_up':'得力上键','deli_down':'得力下键','deli_tab':'得力侧上 Tab','deli_enter':'得力侧下 Enter', 'dji_link':'大疆连接键'}[name]
+            action = {'ESC':'Esc', 'ENTER':'Enter', 'TOGGLE':'语音切换', 'LEFT_CTRL_SHIFT_WIN':'左 Ctrl + 左 Shift + 左 Win', 'TAB_ENTER':'Tab → Enter', 'NONE':'无操作'}[event['action']]
             result = event['gesture'] + ' · ' + action + ' · ' + event['result']
             self.results[name].setText(result)
             self.results[name].show()
@@ -365,6 +401,11 @@ class Window(QMainWindow):
         if self.exiting:
             return
         self.exiting = True
+        if self.volume_blocker:
+            self.volume_blocker.close()
+        if self.dji_input:
+            self.dji_timer.stop()
+            self.dji_input.close()
         if self.engine:
             self.engine.stop.set()
         self.set_badge('正在退出…', 'stopped')

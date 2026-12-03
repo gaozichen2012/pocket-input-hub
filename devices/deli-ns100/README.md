@@ -5,7 +5,7 @@
 | 操作 | 采集事件 | 配置 |
 | --- | --- | --- |
 | ▲ 短按 | E0 49 / PageUp | Esc |
-| ▼ 短按 | E0 51 / PageDown | Ctrl+Win+Shift |
+| ▼ 短按 | E0 51 / PageDown | 左 Ctrl + 左 Shift + 左 Win（Chatterfly 语音输入） |
 | 侧上 Tab 短按 | 0F / Tab | Tab 松开后间隔 50 ms，再 Enter |
 | 侧下 Enter 短按 | 1C / Enter | Enter |
 | ▲ 长按 | Esc | 屏蔽 |
@@ -18,4 +18,4 @@
 
 短按在匹配的松开事件上触发，重复按下只触发一次；暂停、断连或接口变化清除半次按键。每个接口独立维护状态，不复用绿联的长按判断。Tab→Enter 为固定顺序发送，不确认前台应用焦点切换完成；实际效果需目标应用验证。
 
-原始采集留在本机 runtime/deli-raw-capture.jsonl 和 runtime/deli-side-capture.jsonl，不提交。11 项自动化回归通过。用户于 2026-11-10 确认四个短按功能实测通过，其中录音正常开始、结束并转写；日志亦有四种动作的真实发送记录。长按屏蔽、物理拔插、跨登录及并发操作未在本轮验收。
+原始采集留在本机 runtime/deli-raw-capture.jsonl 和 runtime/deli-side-capture.jsonl，不提交。11 项自动化回归通过。用户于 2026-11-10 确认四个短按功能实测通过，当时下键使用 Ctrl+Win+Shift，其中录音正常开始、结束并转写；日志亦有四种动作的真实发送记录。长按屏蔽、物理拔插、跨登录及并发操作未在本轮验收。

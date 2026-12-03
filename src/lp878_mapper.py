@@ -7,6 +7,7 @@ import time
 import logging
 from logging.handlers import RotatingFileHandler
 import threading
+import queue
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / "runtime"
@@ -43,7 +44,7 @@ class Mapping:
             self.alt = not up
             self.down.clear()
             return
-        action = {(0x49, True): 'ESC', (0x51, True): 'TOGGLE',
+        action = {(0x49, True): 'ESC', (0x51, True): 'LEFT_CTRL_SHIFT_WIN',
                   (0x0F, False): 'TAB_ENTER', (0x1C, False): 'ENTER'}.get((code, ext))
         if action:
             if not up and not self.alt:
@@ -158,7 +159,31 @@ class Driver:
 
     def forward(self, device, stroke):
         if self.lib.interception_send(self.ctx, device, C.byref(stroke), 1) != 1:
-            raise RuntimeError('非目标输入转发失败')
+            raise RuntimeError('键盘事件发送失败')
+
+    def tap_left_ctrl_shift_win(self, device):
+        strokes = (Stroke * 6)(Stroke(0x1D, 0, 0), Stroke(0x2A, 0, 0),
+                               Stroke(0x5B, 2, 0), Stroke(0x5B, 3, 0),
+                               Stroke(0x2A, 1, 0), Stroke(0x1D, 1, 0))
+        sent = self.lib.interception_send(self.ctx, device, strokes, len(strokes))
+        if sent == len(strokes):
+            return
+        # Release only modifiers whose down event reached the keyboard stack.
+        held = []
+        for stroke in strokes[:sent]:
+            if stroke.state & 1:
+                held.pop()
+            else:
+                held.append(stroke)
+        errors = []
+        for stroke in reversed(held):
+            try:
+                self.forward(device, Stroke(stroke.code, stroke.state | 1, 0))
+            except RuntimeError as exc:
+                errors.append(str(exc))
+        if errors:
+            raise RuntimeError('组合键释放失败：' + '，'.join(errors))
+        raise RuntimeError('左 Ctrl + 左 Shift + 左 Win 未完整发送')
 
     def close(self):
         if self.ctx:
@@ -224,8 +249,11 @@ class Sender:
         if failures:
             raise RuntimeError('; '.join(failures))
 
+    def modifiers_down(self):
+        return any(self.user.GetAsyncKeyState(k) & 0x8000 for k in (0x10, 0x11, 0x12, 0x5B, 0x5C))
+
     def send(self, action):
-        if any(self.user.GetAsyncKeyState(k) & 0x8000 for k in (0x10, 0x11, 0x12, 0x5B, 0x5C)):
+        if self.modifiers_down():
             return '未执行：键盘组合键正在使用'
         try:
             if action in ('ESC', 'ENTER'):
@@ -260,6 +288,8 @@ class Engine:
         self.families = ()
         self.driver = None
         self.sender = None
+        self.dji_connected = False
+        self.dji_presses = queue.Queue(maxsize=16)
         RUNTIME.mkdir(exist_ok=True)
         self.logger = logging.getLogger('pocket-input-hub')
         self.logger.setLevel(logging.INFO)
@@ -273,18 +303,40 @@ class Engine:
         self.notify(event)
 
     def status(self, connection, state, detail=''):
-        value = (connection, state, detail, self.families)
+        families = tuple(sorted(set(self.families) | ({'dji'} if self.dji_connected else set())))
+        if self.dji_connected:
+            connection = True
+            if state == 'waiting':
+                state = 'paused' if self.paused.is_set() else 'testing' if self.testing.is_set() else 'running'
+                detail = ''
+        value = (connection, state, detail, families)
         if value != self.last_status:
             self.last_status = value
-            self.publish(dict(kind='status', connected=connection, state=state, detail=detail, families=self.families))
+            self.publish(dict(kind='status', connected=connection, state=state, detail=detail, families=families))
+
+    def dji_click(self):
+        if not self.stop.is_set() and not self.paused.is_set():
+            try:
+                self.dji_presses.put_nowait((time.monotonic(), self.testing.is_set()))
+            except queue.Full:
+                pass
+
+    def process_dji(self):
+        while not self.dji_presses.empty():
+            stamp, testing = self.dji_presses.get_nowait()
+            # Never replay old input after a stall or a mode change.
+            if time.monotonic() - stamp < .5 and testing == self.testing.is_set():
+                self.active_family = 'dji'
+                self.action('TOGGLE')
 
     def feedback(self, button, gesture, result):
         self.publish(dict(kind='action', button=button, gesture=gesture, result=result, action='NONE'))
 
-    def action(self, action):
+    def action(self, action, device=None):
         if action.startswith('RESET'):
             return
-        button = ({'ESC': 'deli_up', 'ENTER': 'deli_enter', 'TOGGLE': 'deli_down',
+        button = ({'TOGGLE': 'dji_link'} if self.active_family == 'dji' else
+                  {'ESC': 'deli_up', 'ENTER': 'deli_enter', 'LEFT_CTRL_SHIFT_WIN': 'deli_down',
                    'TAB_ENTER': 'deli_tab'} if self.active_family == 'deli' else
                   {'ESC': 'top', 'ENTER': 'up', 'TOGGLE': 'down'})[action]
         if self.paused.is_set() or self.stop.is_set():
@@ -293,7 +345,14 @@ class Engine:
             result = '测试模式 · 未发送快捷键'
         else:
             try:
-                result = self.sender.send(action)
+                if action == 'LEFT_CTRL_SHIFT_WIN':
+                    if self.sender.modifiers_down():
+                        result = '未执行：键盘组合键正在使用'
+                    else:
+                        self.driver.tap_left_ctrl_shift_win(device)
+                        result = '左 Ctrl + 左 Shift + 左 Win 已发送'
+                else:
+                    result = self.sender.send(action)
             except Exception as exc:
                 self.publish(dict(kind='action', button=button, gesture='短按', action=action, result=str(exc)))
                 raise
@@ -318,6 +377,7 @@ class Engine:
         try:
             self.sender = Sender()
             while not self.stop.is_set() and not (RUNTIME / 'STOP').exists():
+                self.process_dji()
                 now = time.monotonic()
                 desired_mode = (self.paused.is_set(), self.testing.is_set())
                 if desired_mode != mode:
@@ -345,7 +405,8 @@ class Engine:
                                 continue
                         current = self.driver.discover()
                         if current != targets:
-                            mappings = {i: Mapping(self.action, self.feedback, device_family(hw))
+                            mappings = {i: Mapping(lambda action, device=i: self.action(action, device),
+                                                   self.feedback, device_family(hw))
                                         for i, hw in current.items()}
                             targets = current
                             self.families = tuple(sorted({device_family(hw) for hw in current.values()}))
