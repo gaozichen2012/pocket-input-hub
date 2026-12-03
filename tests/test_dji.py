@@ -1,3 +1,4 @@
+import logging
 import sys
 import ctypes as C
 import unittest
@@ -7,6 +8,9 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from dji_input import DjiReports, KeyboardEvent, VolumeUpBlocker
 from mapper import Engine
+
+# Engine attaches the runtime/mapper.log handler only when none exists; keep test events out of it.
+logging.getLogger('pocket-input-hub').addHandler(logging.NullHandler())
 
 
 class DjiTests(unittest.TestCase):

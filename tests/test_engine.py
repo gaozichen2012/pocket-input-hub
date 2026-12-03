@@ -1,3 +1,4 @@
+import logging
 import sys
 import unittest
 from pathlib import Path
@@ -5,6 +6,9 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 import mapper
+
+# Engine attaches the runtime/mapper.log handler only when none exists; keep test events out of it.
+logging.getLogger('pocket-input-hub').addHandler(logging.NullHandler())
 
 
 class EngineTests(unittest.TestCase):
