@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from dji_input import DjiReports, KeyboardEvent, VolumeUpBlocker
-from lp878_mapper import Engine
+from mapper import Engine
 
 
 class DjiTests(unittest.TestCase):
@@ -57,9 +57,9 @@ class DjiTests(unittest.TestCase):
         engine.paused.clear(); engine.testing.set()
         engine.dji_click(); engine.process_dji()
         engine.dji_click(); engine.testing.clear(); engine.process_dji()
-        with patch('lp878_mapper.time.monotonic', return_value=1):
+        with patch('mapper.time.monotonic', return_value=1):
             engine.dji_click()
-        with patch('lp878_mapper.time.monotonic', return_value=2):
+        with patch('mapper.time.monotonic', return_value=2):
             engine.process_dji()
         engine.sender.send.assert_not_called()
 

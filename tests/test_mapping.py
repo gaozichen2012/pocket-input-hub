@@ -2,7 +2,7 @@ import sys
 import unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from lp878_mapper import Mapping
+from mapper import Mapping
 
 def test_recorded_sequences():
     events = []

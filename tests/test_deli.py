@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from lp878_mapper import Driver, Mapping, Sender, device_family
+from mapper import Driver, Mapping, Sender, device_family
 
 class DeliTests(unittest.TestCase):
     def test_short_presses_repeat_and_orphan_release(self):
@@ -57,7 +57,7 @@ class DeliTests(unittest.TestCase):
     def test_tab_enter_order_and_failure_cleanup(self):
         s=Sender.__new__(Sender); s.user=Mock(); s.user.GetAsyncKeyState.return_value=0
         s.key=Mock(); s.release=Mock()
-        with patch('lp878_mapper.time.sleep'):
+        with patch('mapper.time.sleep'):
             s.send('TAB_ENTER')
         self.assertEqual([c.args for c in s.key.call_args_list],[(9,),(9,True),(13,),(13,True)])
         s.release.assert_called_once()

@@ -363,11 +363,11 @@ class Engine:
         kernel.CreateMutexW.argtypes = [C.c_void_p, W.BOOL, W.LPCWSTR]
         kernel.CreateMutexW.restype = W.HANDLE
         kernel.CloseHandle.argtypes = [W.HANDLE]
-        mutex = kernel.CreateMutexW(None, False, 'Local\\LP878Mapper')
+        mutex = kernel.CreateMutexW(None, False, 'Local\\PocketInputHubMapper')
         if not mutex or C.get_last_error() == 183:
             if mutex:
                 kernel.CloseHandle(mutex)
-            self.status(None, 'error', '已有映射进程运行，请先停止旧版脚本')
+            self.status(None, 'error', '已有映射进程运行，请先停止后重试')
             self.publish(dict(kind='stopped'))
             return
         mappings = {}

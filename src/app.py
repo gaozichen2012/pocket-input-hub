@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QHBoxLayout,
     QVBoxLayout, QLabel, QPushButton, QListWidget, QListWidgetItem, QFrame,
     QCheckBox, QSystemTrayIcon, QMenu, QStackedWidget, QScrollArea)
 
-from lp878_mapper import Engine, ROOT, RUNTIME
+from mapper import Engine, ROOT, RUNTIME
 from dji_input import DjiInput, VolumeUpBlocker
 
 TASK = 'PocketInputHub'
