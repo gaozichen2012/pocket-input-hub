@@ -1,0 +1,17 @@
+{
+  "name": "得力 NS100",
+  "match": ["VID_45A8&PID_1701", "MI_00"],
+  "enabled": true,
+  "others": "block",
+  "note": "激光键由设备本身控制，暂不能显示按键反馈。",
+  "buttons": [
+    {"id": "up", "title": "上键", "icon": "up", "key": "E0 49",
+     "send": "Esc", "does": "取消 / 返回", "long": "长按：无功能"},
+    {"id": "down", "title": "下键", "icon": "down", "key": "E0 51",
+     "send": "左 Ctrl+左 Shift+左 Win", "via": "driver", "does": "Chatterfly 语音输入", "long": "长按：无功能"},
+    {"id": "tab", "title": "侧上键 · Tab", "icon": "tab", "key": "0F",
+     "send": ["Tab", "Enter"], "does": "先 Tab，再 Enter", "long": "长按宏：屏蔽"},
+    {"id": "enter", "title": "侧下键 · Enter", "icon": "enter", "key": "1C",
+     "send": "Enter", "does": "确认", "long": "长按 Alt+F4：屏蔽"}
+  ]
+}

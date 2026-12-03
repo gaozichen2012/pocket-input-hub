@@ -1,0 +1,10 @@
+{
+  "name": "大疆 Mic Mini",
+  "source": "dji",
+  "enabled": true,
+  "note": "连接键切换录音，不自动发送。软件运行期间全局屏蔽音量增加键；音量减小、静音正常。",
+  "buttons": [
+    {"id": "link", "title": "连接键", "icon": "link",
+     "send": "Shift+Ctrl+Win", "does": "开始 / 结束微信输入法录音"}
+  ]
+}

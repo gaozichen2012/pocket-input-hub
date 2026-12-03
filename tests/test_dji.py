@@ -8,9 +8,12 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from dji_input import DjiReports, KeyboardEvent, VolumeUpBlocker
 from mapper import Engine
+from profiles import load_profiles
 
 # Engine attaches the runtime/mapper.log handler only when none exists; keep test events out of it.
 logging.getLogger('pocket-input-hub').addHandler(logging.NullHandler())
+
+PROFILES = load_profiles()
 
 
 class DjiTests(unittest.TestCase):
@@ -49,14 +52,24 @@ class DjiTests(unittest.TestCase):
 
     def test_toggle_only_and_pause_test_stale_guards(self):
         events = []
-        engine = Engine(events.append)
+        settings = {}
+        engine = Engine(events.append, profiles=PROFILES, settings=settings)
         engine.sender = Mock()
         engine.dji_click(); engine.process_dji()
         engine.dji_click(); engine.process_dji()
+        # The verified WeChat toggle: generic Shift, Ctrl, Win, pressed in this order.
         self.assertEqual([call.args for call in engine.sender.send.call_args_list],
-                         [('TOGGLE',), ('TOGGLE',)])
-        self.assertTrue(all(e['button'] == 'dji_link' for e in events))
+                         [(((0x10, 0x11, 0x5B),),)] * 2)
+        self.assertTrue(all((e['device'], e['button']) == ('dji-mic-mini', 'link') for e in events))
         engine.sender.reset_mock()
+        # Switched off in the panel: clicks are dropped, also ones already queued.
+        settings['dji-mic-mini'] = {'enabled': False}
+        engine.dji_click(); engine.process_dji()
+        settings['dji-mic-mini']['enabled'] = True
+        engine.dji_click()
+        settings['dji-mic-mini']['enabled'] = False
+        engine.process_dji()
+        settings.clear()
         engine.paused.set(); engine.dji_click(); engine.process_dji()
         engine.paused.clear(); engine.testing.set()
         engine.dji_click(); engine.process_dji()
@@ -69,9 +82,14 @@ class DjiTests(unittest.TestCase):
 
     def test_dji_only_connected_status(self):
         events = []
-        engine = Engine(events.append)
+        settings = {}
+        engine = Engine(events.append, profiles=PROFILES, settings=settings)
         engine.dji_connected = True
         engine.status(False, 'waiting', '等待接收器接入')
-        self.assertEqual(events[-1]['families'], ('dji',))
+        self.assertEqual(events[-1]['devices'], ('dji-mic-mini',))
         self.assertEqual(events[-1]['state'], 'running')
         self.assertTrue(events[-1]['connected'])
+        # A receiver that is plugged in but switched off does not count as a connected device.
+        settings['dji-mic-mini'] = {'enabled': False}
+        engine.status(False, 'waiting', '等待接收器接入')
+        self.assertEqual((events[-1]['devices'], events[-1]['state'], events[-1]['connected']), ((), 'waiting', False))

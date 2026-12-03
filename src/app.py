@@ -13,15 +13,16 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QHBoxLayout,
     QVBoxLayout, QLabel, QPushButton, QListWidget, QListWidgetItem, QFrame,
     QCheckBox, QSystemTrayIcon, QMenu, QStackedWidget, QScrollArea)
 
-from mapper import Engine, ROOT, RUNTIME, MODIFIERS, KEYS, parse_combo, load_keymap, save_keymap
+from profiles import (ROOT, RUNTIME, DEVICES, MODIFIERS, KEYS, load_profiles, load_settings, save_settings,
+                      is_enabled, shortcut)
+from mapper import Engine
 from dji_input import DjiInput, VolumeUpBlocker
 
 TASK = 'PocketInputHub'
 SERVER = 'pocket-input-hub-desktop-v1'
-TITLES = {'top': '绿联顶部键', 'up': '绿联上翻键', 'down': '绿联下翻键',
-          'deli_up': '得力上键', 'deli_down': '得力下键', 'deli_tab': '得力侧上 Tab',
-          'deli_enter': '得力侧下 Enter', 'dji_link': '大疆连接键'}
+# Recording names the side of a modifier: the 左 / 右 entries come last and win over the plain names.
 NAMES = {vk: name for name, vk in {**MODIFIERS, **KEYS}.items()}
+ORDER = list({**MODIFIERS, **KEYS})
 
 
 def icon():
@@ -175,7 +176,7 @@ class ShortcutField(QFrame):
         if pressed and name in MODIFIERS:
             if name not in self.held:
                 self.held.append(name)
-            self.show_chips(parse_combo('+'.join(self.held))[0])
+            self.show_chips(sorted(self.held, key=ORDER.index))
         elif pressed and name:
             self.finish([*self.held, name])
         elif pressed:
@@ -188,7 +189,8 @@ class ShortcutField(QFrame):
     def finish(self, names):
         self.set_keys(self.keys)
         self.clearFocus()
-        self.recorded.emit('+'.join(parse_combo('+'.join(names))[0]))
+        # Modifiers in a fixed order, the other key last.
+        self.recorded.emit('+'.join(sorted(names, key=ORDER.index)))
 
 
 class Window(QMainWindow):
@@ -202,6 +204,8 @@ class Window(QMainWindow):
         self.dji_input = None
         self.volume_blocker = None
         self.connected = None
+        # Ids of the devices whose interface the engine currently sees; None until its first status.
+        self.online = None
         self.last_press = None
         self.highlights = {}
         self.setWindowTitle('Pocket Input Hub')
@@ -211,11 +215,16 @@ class Window(QMainWindow):
         self.bridge = Bridge()
         self.bridge.event.connect(self.on_event)
         self.bridge.startup.connect(self.on_startup)
+        problems = []
+        self.profiles = load_profiles(report=problems.append)
+        # Preview is UI only: it neither reads nor writes the saved settings.
+        self.settings = {} if preview else load_settings(self.profiles, report=problems.append)
         self.build_ui()
-        # Preview is UI only: it neither reads nor writes the saved key settings.
-        self.keymap = {} if preview else load_keymap(report=self.add_log)
+        for problem in problems:
+            self.add_log(problem)
         for name in self.rows:
             self.show_binding(name)
+        self.show_device()
         self.tray = QSystemTrayIcon(app_icon, self)
         self.tray.setToolTip('Pocket Input Hub · 正在准备')
         menu = QMenu()
@@ -243,13 +252,13 @@ class Window(QMainWindow):
                 self.add_log('音量增加键屏蔽失败：' + str(exc))
                 self.engine.logger.error('音量增加键屏蔽失败：%s', exc)
             try:
+                # Listening is passive; the engine ignores the clicks while the device is switched off.
                 self.dji_input = DjiInput(app, int(self.winId()), self.dji_click)
                 self.dji_timer = QTimer(self)
                 self.dji_timer.timeout.connect(self.check_dji)
                 self.dji_timer.start(1000)
                 self.check_dji()
             except OSError as exc:
-                self.dji_item.setText('大疆 Mic Mini\n监听失败')
                 self.add_log('大疆监听失败：' + str(exc))
 
     def build_ui(self):
@@ -260,53 +269,46 @@ class Window(QMainWindow):
         nav.addWidget(label('◈  Pocket Input Hub', 'brand'))
         nav.addWidget(label('我的设备', 'muted'))
         self.devices = QListWidget(); self.devices.setObjectName('devices')
-        self.device_item = QListWidgetItem('绿联 LP878\n检查连接中')
-        self.deli_item = QListWidgetItem('得力 NS100\n检查连接中')
-        self.dji_item = QListWidgetItem('大疆 Mic Mini\n检查连接中')
-        self.devices.addItem(self.device_item); self.devices.addItem(self.deli_item)
-        self.devices.addItem(self.dji_item)
+        for profile in self.profiles:
+            self.devices.addItem(QListWidgetItem())
         self.devices.setCurrentRow(0)
         self.devices.currentRowChanged.connect(self.select_device)
         self.devices.itemClicked.connect(lambda _: self.pages.setCurrentIndex(0))
         nav.addWidget(self.devices, 1)
         settings = QPushButton('设置'); settings.clicked.connect(lambda: self.pages.setCurrentIndex(1))
-        nav.addWidget(settings); nav.addWidget(label('本地运行 · 仅控制已适配设备', 'muted'))
+        nav.addWidget(settings); nav.addWidget(label('本地运行 · 仅控制已启用设备', 'muted'))
         outer.addWidget(sidebar)
         self.pages = QStackedWidget(); outer.addWidget(self.pages, 1)
         page = QWidget(); layout = QVBoxLayout(page); layout.setContentsMargins(0, 14, 0, 4); layout.setSpacing(16)
-        heading = QHBoxLayout(); self.device_title = label('绿联 LP878', 'title'); heading.addWidget(self.device_title); heading.addStretch()
+        heading = QHBoxLayout(); heading.setSpacing(14)
+        self.device_title = label('没有可用的设备配置', 'title'); heading.addWidget(self.device_title); heading.addStretch()
+        self.enable = QCheckBox('启用'); self.enable.setToolTip('关闭后，本软件不再处理这台设备的按键。')
+        self.enable.toggled.connect(self.set_enabled); heading.addWidget(self.enable)
         self.badge = label('正在准备', 'badge'); heading.addWidget(self.badge); layout.addLayout(heading)
         self.connection = label('正在检查接收器…', 'muted'); layout.addWidget(self.connection)
         panel, info = card()
         info.addWidget(label('按键映射', 'section'))
         self.rows = {}
         self.results = {}
-        self.defaults = {}
+        self.buttons = {}
         self.descriptions = {}
         self.fields = {}
         self.resets = {}
-        for name, title, description, shortcut in (
-            ('top', '顶部键', '短按：取消 / 返回     长按：无功能', 'Esc'),
-            ('up', '上翻键', '短按：确认 / 发送     长按：无功能', 'Enter'),
-            ('down', '下翻键', '短按：微信输入法语音切换     长按：无功能', 'Ctrl + Win + Shift'),
-            ('deli_up', '上键', '短按：取消 / 返回     长按：无功能', 'Esc'),
-            ('deli_down', '下键', '短按：Chatterfly 语音输入     长按：无功能', '左 Ctrl + 左 Shift + 左 Win'),
-            ('deli_tab', '侧上键 · Tab', '短按：先 Tab，再 Enter     长按宏：屏蔽', 'Tab → Enter'),
-            ('deli_enter', '侧下键 · Enter', '短按：确认     长按 Alt+F4：屏蔽', 'Enter'),
-            ('dji_link', '连接键', '短按：开始 / 结束微信输入法录音', 'Ctrl + Win + Shift')):
+        # One row per button of every device, named (device id, button id); select_device shows one device's rows.
+        for name, profile, button in (((profile.id, button.id), profile, button)
+                                      for profile in self.profiles for button in profile.buttons.values()):
             row = QFrame(); row.setMinimumHeight(80); row.setObjectName('row'); row.setStyleSheet('QFrame#row {border-radius:9px;background:#ffffff;}')
             hl = QHBoxLayout(row); hl.setContentsMargins(12, 11, 12, 11)
             glyph = QLabel()
-            shape = {'top': 'top', 'up': 'up', 'down': 'down', 'deli_up': 'up',
-                     'deli_down': 'down', 'deli_tab': 'tab', 'deli_enter': 'enter', 'dji_link': 'link'}[name]
-            glyph.setPixmap(QIcon(str(ROOT / 'assets' / 'icons' / (shape + '.svg'))).pixmap(36, 36))
+            shape = ROOT / 'assets' / 'icons' / (button.icon + '.svg')
+            glyph.setPixmap(QIcon(str(shape if shape.is_file() else shape.with_name('key.svg'))).pixmap(36, 36))
             glyph.setFixedSize(40, 40)
             glyph.setAlignment(Qt.AlignmentFlag.AlignCenter)
             hl.addWidget(glyph)
             vl = QVBoxLayout(); vl.setSpacing(5)
             # Long shortcuts must not squeeze the description into a one-character column.
-            detail = label(description, 'muted'); detail.setMinimumWidth(100)
-            caption = label(title, 'section'); caption.setWordWrap(False)
+            detail = label('', 'muted'); detail.setMinimumWidth(100)
+            caption = label(button.title, 'section'); caption.setWordWrap(False)
             reset = QPushButton('恢复默认'); reset.setObjectName('link'); reset.setCursor(Qt.CursorShape.PointingHandCursor)
             reset.clicked.connect(lambda _=False, name=name: self.set_binding(name, None))
             head = QHBoxLayout(); head.setSpacing(10)
@@ -316,11 +318,10 @@ class Window(QMainWindow):
             hl.addLayout(vl, 1)
             field = ShortcutField(); field.recorded.connect(lambda combo, name=name: self.set_binding(name, combo))
             hl.addWidget(field, 0, Qt.AlignmentFlag.AlignVCenter)
-            self.defaults[name] = (description, shortcut); self.descriptions[name] = detail
+            self.buttons[name] = (profile, button); self.descriptions[name] = detail
             self.fields[name] = field; self.resets[name] = reset
             self.rows[name] = row; self.results[name] = result; info.addWidget(row)
-            row.setVisible(name in ('top', 'up', 'down'))
-        self.device_note = label('激光键由设备本身控制，暂不能显示按键反馈。', 'muted')
+        self.device_note = label('', 'muted')
         info.addWidget(self.device_note)
         layout.addWidget(panel)
         controls = QHBoxLayout()
@@ -347,6 +348,11 @@ class Window(QMainWindow):
         voice, vl = card(); vl.addWidget(label('微信输入法 · 语音输入', 'section'))
         vl.addWidget(label('切换快捷键：Ctrl + Win + Shift'))
         vl.addWidget(label('请保持微信输入法运行并启用对应快捷键。Pocket Input Hub 不采集音频、不读取转写内容，也不修改输入法设置。', 'muted')); sl.addWidget(voice)
+        more, ml = card(); ml.addWidget(label('添加设备', 'section'))
+        ml.addWidget(label('每台设备是 devices 目录下的一个文件夹，里面的 device.json 写明硬件 ID、按键和默认快捷键。'
+                           '新建后重启本软件，设备会出现在左侧列表。写法见 docs/adding-devices.md。', 'muted'))
+        btn = QPushButton('打开设备目录'); btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(DEVICES)))); ml.addWidget(btn)
+        sl.addWidget(more)
         diag, dl = card(); dl.addWidget(label('诊断', 'section'))
         self.diagnostic = label('驱动：检查中', 'muted'); dl.addWidget(self.diagnostic)
         btn = QPushButton('打开日志目录'); btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(RUNTIME)))); dl.addWidget(btn)
@@ -360,42 +366,74 @@ class Window(QMainWindow):
 
     def select_device(self, index):
         self.pages.setCurrentIndex(0)
-        self.device_title.setText(('绿联 LP878', '得力 NS100', '大疆 Mic Mini')[index])
-        for name, row in self.rows.items():
-            family = 2 if name.startswith('dji_') else 1 if name.startswith('deli_') else 0
-            row.setVisible(family == index)
-        self.device_note.setText('连接键切换录音，不自动发送。软件运行期间全局屏蔽音量增加键；音量减小、静音正常。'
-                                 if index == 2 else '激光键由设备本身控制，暂不能显示按键反馈。')
+        self.show_device()
 
-    def show_binding(self, name):
-        description, shortcut = self.defaults[name]
-        combo = self.keymap.get(name)
-        if combo:
-            description = '     '.join(['短按：自定义快捷键'] + description.split('     ')[1:])
-            shortcut = combo.replace('+', ' + ')
-        self.descriptions[name].setText(description)
-        self.fields[name].set_keys(shortcut.split(' + '))
-        self.resets[name].setVisible(bool(combo))
+    def show_device(self):
+        """Refresh the selected device's page and every device's state in the list."""
+        if not self.profiles:
+            self.enable.hide()
+            return
+        current = self.profiles[self.devices.currentRow()]
+        enabled = is_enabled(self.settings, current)
+        self.device_title.setText(current.name)
+        self.enable.blockSignals(True); self.enable.setChecked(enabled); self.enable.blockSignals(False)
+        for (device, _), row in self.rows.items():
+            row.setVisible(device == current.id)
+        self.device_note.setText(current.note if enabled else '未启用：本软件不处理这台设备的按键。勾选右上角的“启用”后生效。')
+        for profile, item in zip(self.profiles, map(self.devices.item, range(len(self.profiles)))):
+            on = is_enabled(self.settings, profile)
+            item.setText(profile.name + '\n' + ('未启用' if not on else '检查连接中' if self.online is None else
+                                               '接口已识别' if profile.id in self.online else '接口未识别'))
+            # The selected row keeps the style's white text. Only dim a device that is switched off.
+            if item is self.devices.currentItem() or on:
+                item.setData(Qt.ItemDataRole.ForegroundRole, None)
+            else:
+                item.setForeground(QColor('#9ca6a1'))
 
-    def set_binding(self, name, combo):
-        """combo is canonical text such as '左 Ctrl+F9'; None restores the built-in mapping."""
-        if combo and combo.replace('+', ' + ') == self.defaults[name][1]:
-            # Same keys as the default: keep the built-in mapping and the way it is sent.
-            combo = None
-        if combo:
-            self.keymap[name] = combo
-        else:
-            self.keymap.pop(name, None)
-        self.show_binding(name)
-        if self.engine:
-            self.engine.keymap = dict(self.keymap)
-        text = TITLES[name] + ' · ' + ('短按改为 ' + combo.replace('+', ' + ') if combo else '已恢复默认按键')
+    def save(self, text):
+        """Write the settings after a change and log it; the engine reads the same settings object."""
         if not self.preview:
             try:
-                save_keymap(self.keymap)
+                save_settings(self.settings)
             except OSError as exc:
                 text += ' · 保存失败，仅本次运行有效：' + str(exc)
         self.add_log(text)
+
+    def set_enabled(self, enabled):
+        profile = self.profiles[self.devices.currentRow()]
+        self.settings.setdefault(profile.id, {})['enabled'] = enabled
+        self.show_device()
+        self.save(profile.name + (' · 已启用' if enabled else ' · 已关闭'))
+
+    def show_binding(self, name):
+        profile, button = self.buttons[name]
+        custom = shortcut(self.settings, profile, button.id)
+        if custom:
+            does = '短按：自定义快捷键'
+        elif button.does:
+            does = '短按：' + button.does
+        else:
+            does = ''
+        self.descriptions[name].setText('     '.join(filter(None, (does, button.long))))
+        # One chip per key; a sequence such as Tab → Enter stays in one chip.
+        self.fields[name].set_keys(custom.split('+') if custom else
+                                   button.text.split(' + ') if len(button.steps) == 1 else [button.text])
+        self.resets[name].setVisible(bool(custom))
+
+    def set_binding(self, name, combo):
+        """combo is text such as '左 Ctrl+F9'; None restores the device's default."""
+        profile, button = self.buttons[name]
+        if combo and combo.replace('+', ' + ') == button.text:
+            # Same keys as the default: keep the default and the way it is sent.
+            combo = None
+        keys = self.settings.setdefault(profile.id, {}).setdefault('keys', {})
+        if combo:
+            keys[button.id] = combo
+        else:
+            keys.pop(button.id, None)
+        self.show_binding(name)
+        self.save(profile.name + ' ' + button.title + ' · ' +
+                  ('短按改为 ' + combo.replace('+', ' + ') if combo else '已恢复默认按键'))
 
     def dji_click(self):
         if self.engine:
@@ -409,7 +447,7 @@ class Window(QMainWindow):
             self.add_log('大疆接口检查失败：' + str(exc))
 
     def start_engine(self):
-        self.engine = Engine(self.bridge.event.emit, keymap=dict(self.keymap))
+        self.engine = Engine(self.bridge.event.emit, profiles=self.profiles, settings=self.settings)
         if self.test.isChecked():
             self.engine.testing.set()
         self.thread = threading.Thread(target=self.engine.run, name='device-input', daemon=False)
@@ -452,13 +490,13 @@ class Window(QMainWindow):
         if event['kind'] == 'status':
             self.connected = event['connected']
             connection = '接收器已连接' if self.connected is True else '接收器未连接' if self.connected is False else '连接状态待确认'
-            families = event.get('families', ())
+            self.online = set(event.get('devices', ()))
             self.connection.setText('映射服务：' + connection + '  ·  暂停 / 测试对所有设备同时生效')
-            for family, item, title in (('ugreen', self.device_item, '绿联 LP878'), ('deli', self.deli_item, '得力 NS100'), ('dji', self.dji_item, '大疆 Mic Mini')):
-                item.setText(title + '\n' + ('接口已识别' if family in families else '接口未识别'))
+            self.show_device()
             state = dict(waiting='等待设备', preparing='准备中', running='映射运行中', testing='测试模式', paused='已暂停', error='运行异常')[event['state']]
             self.set_badge(state, event['state'])
-            self.diagnostic.setText(event.get('detail') or (state + ' · 绿联 / 得力键盘接口，大疆 HID 接口'))
+            seen = '、'.join(profile.name for profile in self.profiles if profile.id in self.online)
+            self.diagnostic.setText(event.get('detail') or (state + ' · 已识别：' + (seen or '无')))
             self.tray.setToolTip('Pocket Input Hub · ' + connection + ' · ' + state)
             self.add_log(state + (' · ' + event['detail'] if event.get('detail') else ''))
             self.pause.setEnabled(event['state'] not in ('error', 'preparing'))
@@ -467,9 +505,11 @@ class Window(QMainWindow):
                 self.tray_pause.setText(self.pause.text())
         elif event['kind'] == 'action':
             self.last_press = time.monotonic()
-            name = event['button']; title = TITLES[name]
-            # Custom combos arrive as their display text, e.g. '左 Ctrl + F9'.
-            action = {'ESC':'Esc', 'ENTER':'Enter', 'TOGGLE':'语音切换', 'LEFT_CTRL_SHIFT_WIN':'左 Ctrl + 左 Shift + 左 Win', 'TAB_ENTER':'Tab → Enter', 'NONE':'无操作'}.get(event['action'], event['action'])
+            name = (event['device'], event['button'])
+            profile, button = self.buttons[name]
+            title = profile.name + ' ' + button.title
+            # The action is the shortcut as shown in the panel, e.g. '左 Ctrl + F9'; NONE is long-press feedback.
+            action = '无操作' if event['action'] == 'NONE' else event['action']
             result = event['gesture'] + ' · ' + action + ' · ' + event['result']
             self.results[name].setText(result)
             self.results[name].show()

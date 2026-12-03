@@ -1,0 +1,15 @@
+{
+  "name": "绿联 LP878",
+  "match": ["VID_2B89&PID_0043"],
+  "enabled": false,
+  "others": "block",
+  "note": "激光键由设备本身控制，暂不能显示按键反馈。",
+  "buttons": [
+    {"id": "top", "title": "顶部键", "icon": "top", "key": "0F",
+     "send": "Esc", "does": "取消 / 返回", "long": "长按：无功能", "hold": ["38"]},
+    {"id": "up", "title": "上翻键", "icon": "up", "key": "E0 49",
+     "send": "Enter", "does": "确认 / 发送", "long": "长按：无功能", "hold": ["01", "E0 5B", "E0 5C", "3F"]},
+    {"id": "down", "title": "下翻键", "icon": "down", "key": "E0 51",
+     "send": "Shift+Ctrl+Win", "does": "微信输入法语音切换", "long": "长按：无功能", "hold": ["30"]}
+  ]
+}
