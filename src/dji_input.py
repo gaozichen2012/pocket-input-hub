@@ -17,6 +17,8 @@ class VolumeUpBlocker:
 
     Lives on the desktop GUI message thread. The callback performs no I/O or
     waiting, and does not interfere with the separate Raw Input recording path.
+    While a shortcut field is recording, ``listener`` sees physical keys only;
+    the hook still lets them through, and nothing is stored here.
     """
     def __init__(self):
         self.user = C.WinDLL('user32', use_last_error=True)
@@ -30,15 +32,35 @@ class VolumeUpBlocker:
         self.user.UnhookWindowsHookEx.restype = W.BOOL
         kernel.GetModuleHandleW.argtypes = [W.LPCWSTR]
         kernel.GetModuleHandleW.restype = W.HMODULE
+        self.module = kernel.GetModuleHandleW(None)
         self.callback = callback_type(self.handle)
-        self.hook = self.user.SetWindowsHookExW(13, self.callback, kernel.GetModuleHandleW(None), 0)
-        if not self.hook:
+        self.listener = None
+        self.hook = self._install()
+
+    def _install(self):
+        hook = self.user.SetWindowsHookExW(13, self.callback, self.module, 0)
+        if not hook:
             raise C.WinError(C.get_last_error())
+        return hook
+
+    def promote(self):
+        """Reinstall so this hook runs before hooks that were installed earlier."""
+        if not self.hook:
+            return
+        if not self.user.UnhookWindowsHookEx(self.hook):
+            raise C.WinError(C.get_last_error())
+        self.hook = None
+        self.hook = self._install()
 
     def handle(self, code, message, data):
         if code >= 0 and message in (0x100, 0x101, 0x104, 0x105):
-            if KeyboardEvent.from_address(data).vk == 0xaf:
+            key = KeyboardEvent.from_address(data)
+            if key.vk == 0xaf:
                 return 1
+            # 0x10 injected, 0x02 injected from a lower integrity process. Skip both.
+            listener = getattr(self, 'listener', None)
+            if listener is not None and not key.flags & 0x12:
+                listener(key.vk, key.scan, bool(key.flags & 1), message in (0x100, 0x104))
         return self.user.CallNextHookEx(None, code, message, data)
 
     def close(self):

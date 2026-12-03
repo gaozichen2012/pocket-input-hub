@@ -32,6 +32,22 @@ class DjiTests(unittest.TestCase):
         # Negative hook codes must pass through without dereferencing lParam.
         self.assertEqual(blocker.handle(-1, 0x100, 0), 42)
 
+    def test_recording_listener_sees_physical_keys_and_skips_injected_ones(self):
+        blocker = VolumeUpBlocker.__new__(VolumeUpBlocker)
+        blocker.user = Mock()
+        blocker.user.CallNextHookEx.return_value = 0
+        seen = []
+        blocker.listener = lambda *args: seen.append(args)
+        real = KeyboardEvent(vk=0x5B, scan=0x5B, flags=1)
+        injected = KeyboardEvent(vk=0xFC, scan=0, flags=0x10)
+        self.assertEqual(blocker.handle(0, 0x100, C.addressof(real)), 0)
+        self.assertEqual(blocker.handle(0, 0x101, C.addressof(real)), 0)
+        self.assertEqual(blocker.handle(0, 0x100, C.addressof(injected)), 0)
+        self.assertEqual(seen, [(0x5B, 0x5B, True, True), (0x5B, 0x5B, True, False)])
+        volume = KeyboardEvent(vk=0xAF, flags=0x10)
+        self.assertEqual(blocker.handle(0, 0x100, C.addressof(volume)), 1)
+        self.assertEqual(len(seen), 2)
+
     def test_volume_hook_cleanup_is_idempotent(self):
         blocker = VolumeUpBlocker.__new__(VolumeUpBlocker)
         blocker.user = Mock()

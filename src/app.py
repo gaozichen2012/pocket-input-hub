@@ -103,19 +103,23 @@ def card():
     return frame, layout
 
 
-def key_name(event):
-    """Name of the key in a Qt key event. Left and right modifiers stay distinct; an IME placeholder is read back from its scan code."""
-    vk, scan = event.nativeVirtualKey(), event.nativeScanCode()
+def key_name_from(vk, scan, extended):
+    """Name of one key. Left and right modifiers stay distinct; an IME placeholder is read back from its scan code."""
     # 0 and VK_PROCESSKEY / VK_PACKET are not keys. The physical key is still in the scan code.
     if vk in (0, 0xE5, 0xE7) and scan & 0xFF:
-        vk = ctypes.windll.user32.MapVirtualKeyW((scan & 0xFF) | (0xE000 if scan > 0xFF else 0), 3)
+        vk = ctypes.windll.user32.MapVirtualKeyW((scan & 0xFF) | (0xE000 if extended else 0), 3)
     if vk in (0x10, 0x11, 0x12):
-        # Qt reports the generic code. Right Shift has its own scan code; right Ctrl / Alt carry the 0xE0 prefix.
-        right = (scan & 0xFF) == 0x36 if vk == 0x10 else scan > 0xFF
+        # Generic codes: right Shift has its own scan code; right Ctrl / Alt carry the extended flag.
+        right = (scan & 0xFF) == 0x36 if vk == 0x10 else extended
         vk = {0x10: 0xA0, 0x11: 0xA2, 0x12: 0xA4}[vk] + right
-    elif vk == 0x0D and scan > 0xFF:
+    elif vk == 0x0D and extended:
         vk = 0x10D
     return key_text(vk)
+
+
+def key_name(event):
+    scan = event.nativeScanCode()
+    return key_name_from(event.nativeVirtualKey(), scan, scan > 0xFF)
 
 
 class ShortcutField(QFrame):
@@ -128,6 +132,8 @@ class ShortcutField(QFrame):
         # Modifiers pressed so far while recording; None when not recording.
         # Set before anything else: Qt already calls event() during construction.
         self.held = None
+        self.blocker = None
+        self.using_hook = False
         self.setObjectName('shortcut')
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -151,6 +157,7 @@ class ShortcutField(QFrame):
 
     def set_keys(self, keys):
         """Show the current shortcut; this also ends a recording without changing anything."""
+        self._detach()
         self.keys, self.held = tuple(keys), None
         self.show_chips(self.keys)
 
@@ -159,6 +166,7 @@ class ShortcutField(QFrame):
             self.setFocus()
             self.held = []
             self.show_chips((), '键盘按下快捷键')
+            self._attach()
         else:
             self.set_keys(self.keys)
 
@@ -169,14 +177,73 @@ class ShortcutField(QFrame):
 
     def event(self, event):
         # While recording every key belongs to the shortcut, including Tab, Enter and Esc.
+        # The low-level hook is the source when it is attached: the window never sees a swallowed Win key.
         if self.held is not None and event.type() in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+            if self.using_hook:
+                return True
             if not event.isAutoRepeat():
                 self.record(key_name(event), event.type() == QEvent.Type.KeyPress)
             return True
         return super().event(event)
 
+    def _attach(self):
+        if self.blocker is None:
+            return
+        try:
+            self.blocker.promote()
+        except OSError:
+            return
+        self.blocker.listener = self.feed
+        self.using_hook = True
+
+    def _detach(self):
+        if self.using_hook and self.blocker is not None:
+            self.blocker.listener = None
+        self.using_hook = False
+
+    def feed(self, vk, scan, extended, pressed):
+        """Record one physical key from the low-level hook. Widget updates are deferred."""
+        if self.held is None:
+            return
+        name = key_name_from(vk, scan, extended)
+        if pressed and name in MODIFIERS and not self._win_ends(name):
+            if name not in self.held:
+                self.held.append(name)
+            held = list(self.held)
+            QTimer.singleShot(0, lambda held=held: self._paint(held))
+            return
+        if pressed and name:
+            names = [*self.held, name]
+            self._stop()
+            QTimer.singleShot(0, lambda names=names: self.finish(names))
+            return
+        if pressed:
+            self.held = []
+            QTimer.singleShot(0, lambda: self._paint(None))
+            return
+        if name in self.held:
+            names = list(self.held)
+            self._stop()
+            QTimer.singleShot(0, lambda names=names: self.finish(names))
+
+    def _win_ends(self, name):
+        # Ctrl/Shift are already down, so this is the chord. Save on the Win press, before another program takes it.
+        return name in ('左 Win', '右 Win') and any(item not in ('左 Win', '右 Win') for item in self.held)
+
+    def _stop(self):
+        self.held = None
+        self._detach()
+
+    def _paint(self, held):
+        if self.held is None:
+            return
+        if held is None:
+            self.show_chips((), '无法识别这个按键')
+        else:
+            self.show_chips(sorted(held, key=list(MODIFIERS).index))
+
     def record(self, name, pressed):
-        if pressed and name in MODIFIERS:
+        if pressed and name in MODIFIERS and not self._win_ends(name):
             if name not in self.held:
                 self.held.append(name)
             self.show_chips(sorted(self.held, key=list(MODIFIERS).index))
@@ -251,6 +318,8 @@ class Window(QMainWindow):
             self.start_engine()
             try:
                 self.volume_blocker = VolumeUpBlocker()
+                for field in self.fields.values():
+                    field.blocker = self.volume_blocker
                 self.engine.logger.info('全局音量增加键屏蔽已启用；音量减小、静音放行')
             except OSError as exc:
                 self.add_log('音量增加键屏蔽失败：' + str(exc))

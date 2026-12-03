@@ -8,7 +8,7 @@ from PySide6.QtCore import Qt, QEvent
 from PySide6.QtGui import QFocusEvent, QKeyEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel
-from app import Window, STYLE, icon
+from app import ShortcutField, Window, STYLE, icon
 
 DELI, DJI, UGREEN = 'deli-ns100', 'dji-mic-mini', 'ugreen-lp878'
 
@@ -186,6 +186,30 @@ class DesktopTests(unittest.TestCase):
         self.app.sendEvent(field, QFocusEvent(QEvent.Type.FocusOut))
         self.assertEqual((field.held, shown(), saved()), (None, ['Esc'], None))
         self.close(window)
+
+    def test_win_chord_is_taken_from_the_hook_before_an_injected_key(self):
+        field = ShortcutField()
+        seen = []
+        field.recorded.connect(seen.append)
+        blocker = Mock()
+        field.blocker = blocker
+        field.mousePressEvent(None)
+        blocker.promote.assert_called_once()
+        self.assertTrue(field.using_hook)
+        self.assertIsNotNone(blocker.listener)
+        # The window message for Ctrl is ignored while the hook is the source.
+        self.app.sendEvent(field, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Control,
+                                             Qt.KeyboardModifier.NoModifier, 0x1D, 0xA2, 0, '', False))
+        self.assertEqual(field.held, [])
+        field.feed(0xA2, 0x1D, False, True)
+        field.feed(0xA0, 0x2A, False, True)
+        field.feed(0x5B, 0x5B, True, True)
+        self.assertFalse(field.using_hook)
+        self.assertIsNone(blocker.listener)
+        # A key injected afterwards is not part of the shortcut.
+        field.feed(0xFC, 0, False, True)
+        self.app.processEvents()
+        self.assertEqual(seen, ['左 Ctrl+左 Shift+左 Win'])
 
     def test_feedback_frontmost_keys_close_and_bounded_history(self):
         window = self.window()
