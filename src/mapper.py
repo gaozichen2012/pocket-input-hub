@@ -17,23 +17,25 @@ TARGET = 'VID_2B89&PID_0043'
 DELI_TARGET = 'VID_45A8&PID_1701'
 
 BUTTONS = ('top', 'up', 'down', 'deli_up', 'deli_down', 'deli_tab', 'deli_enter', 'dji_link')
-MODIFIERS = {'Ctrl': 0x11, 'Shift': 0x10, 'Alt': 0x12, 'Win': 0x5B}
+MODIFIERS = {'左 Ctrl': 0xA2, '右 Ctrl': 0xA3, '左 Shift': 0xA0, '右 Shift': 0xA1,
+             '左 Alt': 0xA4, '右 Alt': 0xA5, '左 Win': 0x5B, '右 Win': 0x5C}
 KEYS = {'Esc': 0x1B, 'Enter': 0x0D, 'Tab': 0x09, 'Space': 0x20, 'Backspace': 0x08,
         'Delete': 0x2E, 'Insert': 0x2D, 'Home': 0x24, 'End': 0x23, 'PageUp': 0x21, 'PageDown': 0x22,
         'Left': 0x25, 'Up': 0x26, 'Right': 0x27, 'Down': 0x28,
         **{'F%d' % n: 0x6F + n for n in range(1, 25)},
         **{chr(c): c for c in range(0x41, 0x5B)}, **{chr(c): c for c in range(0x30, 0x3A)}}
-# Navigation keys share scan codes with the numeric keypad and need the extended flag.
-EXTENDED = frozenset(range(0x21, 0x29)) | {0x2D, 0x2E}
+# Navigation keys share scan codes with the numeric keypad, right Ctrl / Alt with the left ones:
+# these need the extended flag.
+EXTENDED = frozenset(range(0x21, 0x29)) | {0x2D, 0x2E, 0xA3, 0xA5}
 
 
 def parse_combo(text):
-    """'ctrl+shift+f9' -> (('Ctrl', 'Shift', 'F9'), (0x11, 0x10, 0x78)): modifiers first, at most one other key."""
-    known = {name.upper(): name for name in (*MODIFIERS, *KEYS)}
-    tokens = {token.strip().upper() for token in text.split('+')}
+    """'f9 + 右alt+左 Ctrl' -> (('左 Ctrl', '右 Alt', 'F9'), (0xA2, 0xA5, 0x78)): modifiers first, at most one other key."""
+    known = {name.replace(' ', '').upper(): name for name in (*MODIFIERS, *KEYS)}
+    tokens = {token.replace(' ', '').upper() for token in text.split('+')}
     if not tokens <= known.keys():
         raise ValueError('无法识别的按键：' + text)
-    names = tuple(name for name in known.values() if name.upper() in tokens)
+    names = tuple(name for token, name in known.items() if token in tokens)
     if sum(name in KEYS for name in names) > 1:
         raise ValueError('除 Ctrl / Shift / Alt / Win 外只能有一个按键：' + text)
     return names, tuple({**MODIFIERS, **KEYS}[name] for name in names)

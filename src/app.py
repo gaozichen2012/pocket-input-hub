@@ -6,12 +6,12 @@ import threading
 import time
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, QObject, Signal, QLockFile, QUrl
+from PySide6.QtCore import Qt, QTimer, QObject, Signal, QLockFile, QUrl, QEvent, QSize
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap, QDesktopServices
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QHBoxLayout,
     QVBoxLayout, QLabel, QPushButton, QListWidget, QListWidgetItem, QFrame,
-    QCheckBox, QSystemTrayIcon, QMenu, QStackedWidget, QScrollArea, QDialog, QComboBox)
+    QCheckBox, QSystemTrayIcon, QMenu, QStackedWidget, QScrollArea)
 
 from mapper import Engine, ROOT, RUNTIME, MODIFIERS, KEYS, parse_combo, load_keymap, save_keymap
 from dji_input import DjiInput, VolumeUpBlocker
@@ -21,6 +21,7 @@ SERVER = 'pocket-input-hub-desktop-v1'
 TITLES = {'top': '绿联顶部键', 'up': '绿联上翻键', 'down': '绿联下翻键',
           'deli_up': '得力上键', 'deli_down': '得力下键', 'deli_tab': '得力侧上 Tab',
           'deli_enter': '得力侧下 Enter', 'dji_link': '大疆连接键'}
+NAMES = {vk: name for name, vk in {**MODIFIERS, **KEYS}.items()}
 
 
 def icon():
@@ -60,9 +61,14 @@ QLabel#brand {font-size:16px;font-weight:600;}
 QLabel#muted {color:#64736b;font-size:13px;}
 QLabel#section {font-size:15px;font-weight:600;}
 QLabel#badge {color:#07835f;background:#e7f8f1;border-radius:10px;padding:6px 12px;}
-QLabel#key {font-family:"Segoe UI";background:#f2f4f3;border-radius:6px;padding:6px 12px;color:#5a6861;}
+QFrame#shortcut {background:#eef1ef;border:1px solid #eef1ef;border-radius:10px;}
+QFrame#shortcut:hover {border-color:#b9e8d7;}
+QLabel#chip {font-family:"Segoe UI";font-weight:600;background:white;border-radius:6px;padding:4px 8px;color:#28332f;}
+QLabel#hint {color:#8b9892;font-size:13px;padding:4px 6px;}
 QPushButton {border:1px solid #dde5e0;background:white;border-radius:8px;padding:8px 14px;}
 QPushButton:hover {background:#edf8f3;border-color:#b9e8d7;}
+QPushButton#link {border:0;background:transparent;color:#07835f;font-size:13px;padding:0 2px;}
+QPushButton#link:hover {background:transparent;text-decoration:underline;}
 QPushButton#primary {background:#18bf90;border:0;color:white;}
 QPushButton#primary:hover {background:#10aa7d;}
 QPushButton:disabled {color:#9ca6a1;background:#eef1ef;}
@@ -98,49 +104,91 @@ def card():
     return frame, layout
 
 
-class BindingDialog(QDialog):
-    """Choose the key combination one button sends on a short press."""
-    def __init__(self, parent, title, combo, default):
-        super().__init__(parent)
-        self.combo = combo
-        self.setWindowTitle('修改按键 · ' + title)
-        self.setMinimumWidth(440)
-        names = parse_combo(combo)[0] if combo else ()
-        layout = QVBoxLayout(self); layout.setContentsMargins(22, 20, 22, 18); layout.setSpacing(14)
-        layout.addWidget(label('短按时发送的快捷键。默认：' + default, 'muted'))
-        keys = QHBoxLayout(); keys.setSpacing(14)
-        self.modifiers = {}
-        for name in MODIFIERS:
-            box = QCheckBox(name); box.setChecked(name in names); box.toggled.connect(self.update_preview)
-            self.modifiers[name] = box; keys.addWidget(box)
-        self.key = QComboBox(); self.key.addItems(['无', *KEYS]); self.key.setMaxVisibleItems(14)
-        self.key.setCurrentText(next((name for name in names if name in KEYS), '无'))
-        self.key.currentTextChanged.connect(self.update_preview)
-        keys.addWidget(self.key); keys.addStretch(); layout.addLayout(keys)
-        self.preview = label('', 'section'); layout.addWidget(self.preview)
-        layout.addWidget(label('自定义快捷键以普通模拟按键发出，只替换短按；长按屏蔽规则不变。', 'muted'))
-        buttons = QHBoxLayout()
-        restore = QPushButton('恢复默认'); restore.clicked.connect(self.restore)
-        cancel = QPushButton('取消'); cancel.clicked.connect(self.reject)
-        self.save = QPushButton('保存'); self.save.setObjectName('primary'); self.save.clicked.connect(self.accept)
-        buttons.addWidget(restore); buttons.addStretch(); buttons.addWidget(cancel); buttons.addWidget(self.save)
-        layout.addLayout(buttons)
-        # Enter from the presenter must not activate a focused action button.
-        for button in (restore, cancel, self.save):
-            button.setAutoDefault(False)
-        self.update_preview()
+def key_name(event):
+    """Name of the key in a Qt key event, telling left from right modifiers; None if it cannot be used."""
+    vk, scan = event.nativeVirtualKey(), event.nativeScanCode()
+    if vk in (0x10, 0x11, 0x12):
+        # Qt reports the generic code. Right Shift has its own scan code; right Ctrl / Alt carry the 0xE0 prefix.
+        right = scan == 0x36 if vk == 0x10 else scan > 0xFF
+        vk = {0x10: 0xA0, 0x11: 0xA2, 0x12: 0xA4}[vk] + right
+    return NAMES.get(vk)
 
-    def update_preview(self):
-        names = [name for name, box in self.modifiers.items() if box.isChecked()]
-        if self.key.currentText() in KEYS:
-            names.append(self.key.currentText())
-        self.combo = '+'.join(names)
-        self.preview.setText('将发送：' + ' + '.join(names) if names else '请至少选择一个按键')
-        self.save.setEnabled(bool(names))
 
-    def restore(self):
-        self.combo = None
-        self.accept()
+class ShortcutField(QFrame):
+    """Shows what one button sends. Click it, then press the new shortcut on the keyboard."""
+    recorded = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        self.keys = ()
+        # Modifiers pressed so far while recording; None when not recording.
+        # Set before anything else: Qt already calls event() during construction.
+        self.held = None
+        self.setObjectName('shortcut')
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip('点击后在键盘上按下新的快捷键')
+        self.box = QHBoxLayout(self); self.box.setContentsMargins(6, 5, 6, 5); self.box.setSpacing(4)
+        self.box.addStretch()
+
+    def minimumSizeHint(self):
+        # Same width for short shortcuts; a long one still gets the room its keys need.
+        return super().minimumSizeHint().expandedTo(QSize(190, 0))
+
+    def show_chips(self, keys, hint=''):
+        while self.box.count() > 1:
+            old = self.box.takeAt(0).widget()
+            old.hide(); old.deleteLater()
+        for text in keys or (hint,):
+            chip = QLabel(text); chip.setObjectName('chip' if keys else 'hint')
+            chip.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            self.box.insertWidget(self.box.count() - 1, chip)
+        self.setStyleSheet('' if self.held is None else 'QFrame#shortcut {background:white;border-color:#18bf90;}')
+
+    def set_keys(self, keys):
+        """Show the current shortcut; this also ends a recording without changing anything."""
+        self.keys, self.held = tuple(keys), None
+        self.show_chips(self.keys)
+
+    def mousePressEvent(self, event):
+        if self.held is None:
+            self.setFocus()
+            self.held = []
+            self.show_chips((), '键盘按下快捷键')
+        else:
+            self.set_keys(self.keys)
+
+    def focusOutEvent(self, event):
+        if self.held is not None:
+            self.set_keys(self.keys)
+        super().focusOutEvent(event)
+
+    def event(self, event):
+        # While recording every key belongs to the shortcut, including Tab, Enter and Esc.
+        if self.held is not None and event.type() in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+            if not event.isAutoRepeat():
+                self.record(key_name(event), event.type() == QEvent.Type.KeyPress)
+            return True
+        return super().event(event)
+
+    def record(self, name, pressed):
+        if pressed and name in MODIFIERS:
+            if name not in self.held:
+                self.held.append(name)
+            self.show_chips(parse_combo('+'.join(self.held))[0])
+        elif pressed and name:
+            self.finish([*self.held, name])
+        elif pressed:
+            self.held = []
+            self.show_chips((), '不支持这个按键，请换一个')
+        elif name in self.held:
+            # A modifier released before any other key: the modifiers alone are the shortcut.
+            self.finish(self.held)
+
+    def finish(self, names):
+        self.set_keys(self.keys)
+        self.clearFocus()
+        self.recorded.emit('+'.join(parse_combo('+'.join(names))[0]))
 
 
 class Window(QMainWindow):
@@ -166,7 +214,7 @@ class Window(QMainWindow):
         self.build_ui()
         # Preview is UI only: it neither reads nor writes the saved key settings.
         self.keymap = {} if preview else load_keymap(report=self.add_log)
-        for name in self.keymap:
+        for name in self.rows:
             self.show_binding(name)
         self.tray = QSystemTrayIcon(app_icon, self)
         self.tray.setToolTip('Pocket Input Hub · 正在准备')
@@ -235,7 +283,8 @@ class Window(QMainWindow):
         self.results = {}
         self.defaults = {}
         self.descriptions = {}
-        self.keys = {}
+        self.fields = {}
+        self.resets = {}
         for name, title, description, shortcut in (
             ('top', '顶部键', '短按：取消 / 返回     长按：无功能', 'Esc'),
             ('up', '上翻键', '短按：确认 / 发送     长按：无功能', 'Enter'),
@@ -255,14 +304,20 @@ class Window(QMainWindow):
             glyph.setAlignment(Qt.AlignmentFlag.AlignCenter)
             hl.addWidget(glyph)
             vl = QVBoxLayout(); vl.setSpacing(5)
-            detail = label(description, 'muted')
-            vl.addWidget(label(title, 'section')); vl.addWidget(detail)
+            # Long shortcuts must not squeeze the description into a one-character column.
+            detail = label(description, 'muted'); detail.setMinimumWidth(100)
+            caption = label(title, 'section'); caption.setWordWrap(False)
+            reset = QPushButton('恢复默认'); reset.setObjectName('link'); reset.setCursor(Qt.CursorShape.PointingHandCursor)
+            reset.clicked.connect(lambda _=False, name=name: self.set_binding(name, None))
+            head = QHBoxLayout(); head.setSpacing(10)
+            head.addWidget(caption); head.addWidget(reset); head.addStretch()
+            vl.addLayout(head); vl.addWidget(detail)
             result = label('', 'muted'); result.hide(); vl.addWidget(result)
-            hl.addLayout(vl, 1); key = label(shortcut, 'key'); key.setWordWrap(False); hl.addWidget(key, 0, Qt.AlignmentFlag.AlignVCenter)
-            edit = QPushButton('修改'); edit.setToolTip('修改这个按键短按时发送的快捷键')
-            edit.clicked.connect(lambda _=False, name=name: self.edit_binding(name))
-            hl.addWidget(edit, 0, Qt.AlignmentFlag.AlignVCenter)
-            self.defaults[name] = (description, shortcut); self.descriptions[name] = detail; self.keys[name] = key
+            hl.addLayout(vl, 1)
+            field = ShortcutField(); field.recorded.connect(lambda combo, name=name: self.set_binding(name, combo))
+            hl.addWidget(field, 0, Qt.AlignmentFlag.AlignVCenter)
+            self.defaults[name] = (description, shortcut); self.descriptions[name] = detail
+            self.fields[name] = field; self.resets[name] = reset
             self.rows[name] = row; self.results[name] = result; info.addWidget(row)
             row.setVisible(name in ('top', 'up', 'down'))
         self.device_note = label('激光键由设备本身控制，暂不能显示按键反馈。', 'muted')
@@ -319,10 +374,14 @@ class Window(QMainWindow):
             description = '     '.join(['短按：自定义快捷键'] + description.split('     ')[1:])
             shortcut = combo.replace('+', ' + ')
         self.descriptions[name].setText(description)
-        self.keys[name].setText(shortcut)
+        self.fields[name].set_keys(shortcut.split(' + '))
+        self.resets[name].setVisible(bool(combo))
 
     def set_binding(self, name, combo):
-        """combo is canonical text such as 'Ctrl+F9'; None restores the built-in mapping."""
+        """combo is canonical text such as '左 Ctrl+F9'; None restores the built-in mapping."""
+        if combo and combo.replace('+', ' + ') == self.defaults[name][1]:
+            # Same keys as the default: keep the built-in mapping and the way it is sent.
+            combo = None
         if combo:
             self.keymap[name] = combo
         else:
@@ -337,11 +396,6 @@ class Window(QMainWindow):
             except OSError as exc:
                 text += ' · 保存失败，仅本次运行有效：' + str(exc)
         self.add_log(text)
-
-    def edit_binding(self, name):
-        dialog = BindingDialog(self, TITLES[name], self.keymap.get(name), self.defaults[name][1])
-        if dialog.exec():
-            self.set_binding(name, dialog.combo)
 
     def dji_click(self):
         if self.engine:
@@ -414,7 +468,7 @@ class Window(QMainWindow):
         elif event['kind'] == 'action':
             self.last_press = time.monotonic()
             name = event['button']; title = TITLES[name]
-            # Custom combos arrive as their display text, e.g. 'Ctrl + F9'.
+            # Custom combos arrive as their display text, e.g. '左 Ctrl + F9'.
             action = {'ESC':'Esc', 'ENTER':'Enter', 'TOGGLE':'语音切换', 'LEFT_CTRL_SHIFT_WIN':'左 Ctrl + 左 Shift + 左 Win', 'TAB_ENTER':'Tab → Enter', 'NONE':'无操作'}.get(event['action'], event['action'])
             result = event['gesture'] + ' · ' + action + ' · ' + event['result']
             self.results[name].setText(result)
@@ -480,11 +534,11 @@ class Window(QMainWindow):
             self.exit_app(); event.ignore()
 
     def eventFilter(self, obj, event):
-        # The panel and its key dialog never treat Enter/Esc as control activation.
-        from PySide6.QtCore import QEvent
+        # The panel never treats Enter/Esc as control activation; a recording shortcut field takes them as keys.
         if event.type() in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease) and event.key() in (
             Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Escape):
-            if isinstance(obj, QWidget) and (obj.window() is self or isinstance(obj.window(), BindingDialog)):
+            recording = isinstance(obj, ShortcutField) and obj.held is not None
+            if isinstance(obj, QWidget) and obj.window() is self and not recording:
                 return True
         return super().eventFilter(obj, event)
 

@@ -14,11 +14,13 @@ logging.getLogger('pocket-input-hub').addHandler(logging.NullHandler())
 
 class KeymapTests(unittest.TestCase):
     def test_parse_orders_modifiers_first_and_rejects_bad_combos(self):
-        self.assertEqual(parse_combo('f9 + shift+CTRL'), (('Ctrl', 'Shift', 'F9'), (0x11, 0x10, 0x78)))
-        self.assertEqual(parse_combo('Ctrl+Win+Shift'), (('Ctrl', 'Shift', 'Win'), (0x11, 0x10, 0x5B)))
+        self.assertEqual(parse_combo('f9 + 右shift+左 CTRL'), (('左 Ctrl', '右 Shift', 'F9'), (0xA2, 0xA1, 0x78)))
+        self.assertEqual(parse_combo('左 Ctrl+左 Win+左 Shift'), (('左 Ctrl', '左 Shift', '左 Win'), (0xA2, 0xA0, 0x5B)))
+        self.assertEqual(parse_combo('右 Alt'), (('右 Alt',), (0xA5,)))
         self.assertEqual(parse_combo('esc'), (('Esc',), (0x1B,)))
-        self.assertEqual(parse_combo('Win+h'), (('Win', 'H'), (0x5B, 0x48)))
-        for text in ('', 'Ctrl+', 'Ctrl+Foo', 'A+B', 'Tab, Enter'):
+        self.assertEqual(parse_combo('右 Win+h'), (('右 Win', 'H'), (0x5C, 0x48)))
+        # A modifier always names its side.
+        for text in ('', '左 Ctrl+', '左 Ctrl+Foo', 'Ctrl+F9', 'A+B', 'Tab, Enter'):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 parse_combo(text)
 
@@ -28,11 +30,11 @@ class KeymapTests(unittest.TestCase):
             reports = []
             self.assertEqual(load_keymap(path, reports.append), {})
             self.assertEqual(reports, [])
-            save_keymap({'top': 'Ctrl+F9', 'dji_link': 'Win+H'}, path)
-            self.assertEqual(load_keymap(path, reports.append), {'top': 'Ctrl+F9', 'dji_link': 'Win+H'})
+            save_keymap({'top': '左 Ctrl+F9', 'dji_link': '右 Alt'}, path)
+            self.assertEqual(load_keymap(path, reports.append), {'top': '左 Ctrl+F9', 'dji_link': '右 Alt'})
             self.assertEqual([p.name for p in path.parent.iterdir()], ['keymap.json'])
-            path.write_text('{"top": "f9+ctrl", "down": "A+B", "unknown": "Esc", "up": 5}', encoding='utf-8')
-            self.assertEqual(load_keymap(path, reports.append), {'top': 'Ctrl+F9'})
+            path.write_text('{"top": "f9+左ctrl", "down": "A+B", "unknown": "Esc", "up": 5}', encoding='utf-8')
+            self.assertEqual(load_keymap(path, reports.append), {'top': '左 Ctrl+F9'})
             self.assertEqual(len(reports), 3)
             for broken in ('{not json', '["Esc"]'):
                 path.write_text(broken, encoding='utf-8')
@@ -51,10 +53,10 @@ class KeymapTests(unittest.TestCase):
         sender.user.SendInput.side_effect = lambda count, ref, size: sent.append(
             (ref._obj.u.ki.vk, ref._obj.u.ki.flags)) or 1
         with patch('mapper.time.sleep') as sleep:
-            self.assertEqual(sender.send_combo((0x11, 0x10, 0x26)), '快捷键已发送')
+            self.assertEqual(sender.send_combo((0xA2, 0xA5, 0x26)), '快捷键已发送')
             sleep.assert_called_once()
-            # Up arrow is an extended key; modifiers are not.
-            self.assertEqual(sent, [(0x11, 0), (0x10, 0), (0x26, 1), (0x26, 3), (0x10, 2), (0x11, 2)])
+            # Right Alt and the Up arrow are extended keys; left Ctrl is not.
+            self.assertEqual(sent, [(0xA2, 0), (0xA5, 1), (0x26, 1), (0x26, 3), (0xA5, 3), (0xA2, 2)])
             self.assertEqual(sender.owned, [])
             sent.clear()
             sender.send_combo((0x1B,))
@@ -76,16 +78,16 @@ class KeymapTests(unittest.TestCase):
 
     def test_engine_uses_custom_combo_only_for_overridden_buttons(self):
         events = []
-        engine = Engine(events.append, keymap={'deli_down': 'Ctrl+F9', 'dji_link': 'Win+H'})
+        engine = Engine(events.append, keymap={'deli_down': '左 Ctrl+F9', 'dji_link': '左 Win+H'})
         engine.sender, engine.driver = Mock(), Mock()
         engine.sender.send_combo.return_value = engine.sender.send.return_value = '快捷键已发送'
         engine.sender.modifiers_down.return_value = False
         engine.active_family = 'deli'
         engine.action('LEFT_CTRL_SHIFT_WIN', 7)
-        engine.sender.send_combo.assert_called_once_with((0x11, 0x78))
+        engine.sender.send_combo.assert_called_once_with((0xA2, 0x78))
         engine.driver.tap_left_ctrl_shift_win.assert_not_called()
         self.assertEqual((events[-1]['button'], events[-1]['action'], events[-1]['result']),
-                         ('deli_down', 'Ctrl + F9', '快捷键已发送'))
+                         ('deli_down', '左 Ctrl + F9', '快捷键已发送'))
         engine.action('ESC', 7)
         engine.sender.send.assert_called_once_with('ESC')
         self.assertEqual((events[-1]['button'], events[-1]['action']), ('deli_up', 'ESC'))
@@ -95,10 +97,10 @@ class KeymapTests(unittest.TestCase):
         engine.action('LEFT_CTRL_SHIFT_WIN', 7)
         engine.paused.clear()
         engine.sender.send_combo.assert_called_once()
-        self.assertEqual(events[-1]['action'], 'Ctrl + F9')
+        self.assertEqual(events[-1]['action'], '左 Ctrl + F9')
         engine.dji_click(); engine.process_dji()
         engine.sender.send_combo.assert_called_with((0x5B, 0x48))
-        self.assertEqual((events[-1]['button'], events[-1]['action']), ('dji_link', 'Win + H'))
+        self.assertEqual((events[-1]['button'], events[-1]['action']), ('dji_link', '左 Win + H'))
         # Settings changed from the panel take effect on the next press.
         engine.keymap = {}
         engine.active_family = 'deli'
