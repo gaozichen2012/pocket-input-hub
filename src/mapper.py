@@ -198,9 +198,9 @@ def receiver_present(profiles):
     return False
 
 
-# Navigation keys share scan codes with the numeric keypad, right Ctrl / Alt with the left ones:
-# these need the extended flag.
-EXTENDED = frozenset(range(0x21, 0x29)) | {0x2D, 0x2E, 0xA3, 0xA5}
+# These share scan codes with the numpad. This Windows build's MapVirtualKey does not mark them extended,
+# but sending them without the flag makes an arrow come out as a numpad key.
+EXTENDED = frozenset(range(0x21, 0x29)) | {0x2C, 0x2D, 0x2E, 0x90}
 
 
 class Sender:
@@ -215,8 +215,11 @@ class Sender:
     def key(self, vk, up=False):
         if not up and vk not in self.owned:
             self.owned.append(vk)
+        # Values above 0xFF are the extended form of the low byte (numpad Enter).
+        code = vk & 0xFF
+        extended = vk > 0xFF or code in EXTENDED or C.windll.user32.MapVirtualKeyW(code, 4) > 0xFF
         event = Input(type=1)
-        event.u.ki = KeyboardInput(vk, 0, (2 if up else 0) | (1 if vk in EXTENDED else 0), 0, 0)
+        event.u.ki = KeyboardInput(code, 0, (2 if up else 0) | (1 if extended else 0), 0, 0)
         if self.user.SendInput(1, C.byref(event), C.sizeof(event)) != 1:
             raise RuntimeError('快捷键发送失败，请检查前台应用权限')
         if up and vk in self.owned:

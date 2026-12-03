@@ -14,29 +14,67 @@ SETTINGS = RUNTIME / 'settings.json'
 MODIFIERS = {'Ctrl': 0x11, 'Shift': 0x10, 'Alt': 0x12, 'Win': 0x5B,
              '左 Ctrl': 0xA2, '右 Ctrl': 0xA3, '左 Shift': 0xA0, '右 Shift': 0xA1,
              '左 Alt': 0xA4, '右 Alt': 0xA5, '左 Win': 0x5B, '右 Win': 0x5C}
-KEYS = {'Esc': 0x1B, 'Enter': 0x0D, 'Tab': 0x09, 'Space': 0x20, 'Backspace': 0x08,
+# Every virtual key Windows can report. NumEnter shares Enter's code; 0x100 marks the extended (numpad) one.
+KEYS = {'Esc': 0x1B, 'Enter': 0x0D, 'NumEnter': 0x10D, 'Tab': 0x09, 'Space': 0x20, 'Backspace': 0x08,
         'Delete': 0x2E, 'Insert': 0x2D, 'Home': 0x24, 'End': 0x23, 'PageUp': 0x21, 'PageDown': 0x22,
-        'Left': 0x25, 'Up': 0x26, 'Right': 0x27, 'Down': 0x28,
+        'Left': 0x25, 'Up': 0x26, 'Right': 0x27, 'Down': 0x28, 'Pause': 0x13, 'CapsLock': 0x14,
+        'PrintScreen': 0x2C, 'Menu': 0x5D, 'NumLock': 0x90, 'ScrollLock': 0x91,
+        ';': 0xBA, '=': 0xBB, ',': 0xBC, '-': 0xBD, '.': 0xBE, '/': 0xBF, '`': 0xC0,
+        '[': 0xDB, '\\': 0xDC, ']': 0xDD, "'": 0xDE,
+        **{'Num%d' % n: 0x60 + n for n in range(10)},
+        'NumMul': 0x6A, 'NumAdd': 0x6B, 'NumSub': 0x6D, 'NumDot': 0x6E, 'NumDiv': 0x6F,
+        'VolumeMute': 0xAD, 'VolumeDown': 0xAE, 'VolumeUp': 0xAF,
+        'MediaNext': 0xB0, 'MediaPrev': 0xB1, 'MediaStop': 0xB2, 'MediaPlay': 0xB3,
         **{'F%d' % n: 0x6F + n for n in range(1, 25)},
         **{chr(c): c for c in range(0x41, 0x5B)}, **{chr(c): c for c in range(0x30, 0x3A)}}
+# Left/right names come last, so a code that has both shows the specific one.
+BY_VK = {vk: name for name, vk in {**MODIFIERS, **KEYS}.items()}
+
+
+def key_text(vk):
+    """Stable name for a virtual key Windows reported. None only when it is not a key (for example an IME placeholder)."""
+    if vk in BY_VK:
+        return BY_VK[vk]
+    if isinstance(vk, int) and 1 <= vk <= 0xFE and vk not in (0xE5, 0xE7):
+        return 'VK%02X' % vk
+    return None
+
+
+def key_code(name):
+    if name in MODIFIERS:
+        return MODIFIERS[name]
+    if name in KEYS:
+        return KEYS[name]
+    found = re.fullmatch(r'VK([0-9A-F]{2})', name)
+    if found and key_text(int(found[1], 16)) == name:
+        return int(found[1], 16)
+    raise KeyError(name)
 
 
 def parse_combo(text):
     """'f9+右alt+左 Ctrl' -> (('右 Alt', '左 Ctrl', 'F9'), (0xA5, 0xA2, 0x78)).
 
     Modifiers keep the written order, which is the order they are pressed in; at most one other key, pressed last.
+    'VK41' is accepted and stored as its real name, 'A'.
     """
     if not isinstance(text, str):
         raise ValueError('快捷键应为文字：%r' % (text,))
     known = {name.replace(' ', '').upper(): name for name in (*MODIFIERS, *KEYS)}
-    names = [known.get(token.replace(' ', '').upper()) for token in text.split('+')]
+    names = []
+    for token in text.split('+'):
+        token = token.replace(' ', '').upper()
+        name = known.get(token)
+        if name is None and re.fullmatch(r'VK[0-9A-F]{2}', token):
+            name = key_text(int(token[2:], 16))
+        names.append(name)
     if None in names or len(set(names)) != len(names):
         raise ValueError('无法识别的按键：' + text)
-    keys = [name for name in names if name in KEYS]
-    if len(keys) > 1:
+    modifiers = [name for name in names if name in MODIFIERS]
+    others = [name for name in names if name not in MODIFIERS]
+    if len(others) > 1:
         raise ValueError('除 Ctrl / Shift / Alt / Win 外只能有一个按键：' + text)
-    names = tuple([name for name in names if name in MODIFIERS] + keys)
-    return names, tuple({**MODIFIERS, **KEYS}[name] for name in names)
+    names = tuple(modifiers + others)
+    return names, tuple(key_code(name) for name in names)
 
 
 def parse_key(text):

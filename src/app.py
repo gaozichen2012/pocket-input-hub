@@ -1,5 +1,6 @@
 """Desktop control panel for the supported input devices: status, feedback and key settings."""
 import argparse
+import ctypes
 import subprocess
 import sys
 import threading
@@ -13,16 +14,13 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QHBoxLayout,
     QVBoxLayout, QLabel, QPushButton, QListWidget, QListWidgetItem, QFrame,
     QCheckBox, QSystemTrayIcon, QMenu, QStackedWidget, QScrollArea)
 
-from profiles import (ROOT, RUNTIME, DEVICES, MODIFIERS, KEYS, load_profiles, load_settings, save_settings,
+from profiles import (ROOT, RUNTIME, DEVICES, MODIFIERS, key_text, load_profiles, load_settings, save_settings,
                       is_enabled, shortcut)
 from mapper import Engine
 from dji_input import DjiInput, VolumeUpBlocker
 
 TASK = 'PocketInputHub'
 SERVER = 'pocket-input-hub-desktop-v1'
-# Recording names the side of a modifier: the 左 / 右 entries come last and win over the plain names.
-NAMES = {vk: name for name, vk in {**MODIFIERS, **KEYS}.items()}
-ORDER = list({**MODIFIERS, **KEYS})
 
 
 def icon():
@@ -106,13 +104,18 @@ def card():
 
 
 def key_name(event):
-    """Name of the key in a Qt key event, telling left from right modifiers; None if it cannot be used."""
+    """Name of the key in a Qt key event. Left and right modifiers stay distinct; an IME placeholder is read back from its scan code."""
     vk, scan = event.nativeVirtualKey(), event.nativeScanCode()
+    # 0 and VK_PROCESSKEY / VK_PACKET are not keys. The physical key is still in the scan code.
+    if vk in (0, 0xE5, 0xE7) and scan & 0xFF:
+        vk = ctypes.windll.user32.MapVirtualKeyW((scan & 0xFF) | (0xE000 if scan > 0xFF else 0), 3)
     if vk in (0x10, 0x11, 0x12):
         # Qt reports the generic code. Right Shift has its own scan code; right Ctrl / Alt carry the 0xE0 prefix.
-        right = scan == 0x36 if vk == 0x10 else scan > 0xFF
+        right = (scan & 0xFF) == 0x36 if vk == 0x10 else scan > 0xFF
         vk = {0x10: 0xA0, 0x11: 0xA2, 0x12: 0xA4}[vk] + right
-    return NAMES.get(vk)
+    elif vk == 0x0D and scan > 0xFF:
+        vk = 0x10D
+    return key_text(vk)
 
 
 class ShortcutField(QFrame):
@@ -176,12 +179,12 @@ class ShortcutField(QFrame):
         if pressed and name in MODIFIERS:
             if name not in self.held:
                 self.held.append(name)
-            self.show_chips(sorted(self.held, key=ORDER.index))
+            self.show_chips(sorted(self.held, key=list(MODIFIERS).index))
         elif pressed and name:
             self.finish([*self.held, name])
         elif pressed:
             self.held = []
-            self.show_chips((), '不支持这个按键，请换一个')
+            self.show_chips((), '无法识别这个按键')
         elif name in self.held:
             # A modifier released before any other key: the modifiers alone are the shortcut.
             self.finish(self.held)
@@ -189,8 +192,9 @@ class ShortcutField(QFrame):
     def finish(self, names):
         self.set_keys(self.keys)
         self.clearFocus()
-        # Modifiers in a fixed order, the other key last.
-        self.recorded.emit('+'.join(sorted(names, key=ORDER.index)))
+        modifiers = [name for name in names if name in MODIFIERS]
+        others = [name for name in names if name not in MODIFIERS]
+        self.recorded.emit('+'.join(sorted(modifiers, key=list(MODIFIERS).index) + others))
 
 
 class Window(QMainWindow):

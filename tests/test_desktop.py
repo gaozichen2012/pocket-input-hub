@@ -157,14 +157,25 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(saved(), '左 Ctrl+右 Shift+Tab')
         key(release, Qt.Key.Key_Control, 0x11, 0x1D)
         self.assertEqual(saved(), '左 Ctrl+右 Shift+Tab')
-        # An unsupported key keeps recording and drops the modifiers held with it.
+        # Punctuation, numpad and a key outside the named set are recorded like any other key.
         QTest.mouseClick(field, Qt.MouseButton.LeftButton)
         key(press, Qt.Key.Key_Control, 0x11, 0xE01D)
         key(press, Qt.Key.Key_Semicolon, 0xBA, 0x27)
-        self.assertEqual(shown(), ['不支持这个按键，请换一个'])
+        self.assertEqual(saved(), '右 Ctrl+;')
         key(release, Qt.Key.Key_Control, 0x11, 0xE01D)
-        self.assertEqual(saved(), '左 Ctrl+右 Shift+Tab')
+        self.assertEqual(saved(), '右 Ctrl+;')
+        QTest.mouseClick(field, Qt.MouseButton.LeftButton)
+        key(press, Qt.Key.Key_0, 0x60, 0x52)
+        self.assertEqual(saved(), 'Num0')
+        # An IME reports a placeholder code; the scan code still identifies the physical key.
+        QTest.mouseClick(field, Qt.MouseButton.LeftButton)
+        key(press, Qt.Key.Key_unknown, 0xE5, 0x1E)
+        self.assertEqual(saved(), 'A')
+        QTest.mouseClick(field, Qt.MouseButton.LeftButton)
+        key(press, Qt.Key.Key_unknown, 0x07, 0)
+        self.assertEqual(saved(), 'VK07')
         # Esc is a key like any other while recording; here it equals the default again.
+        QTest.mouseClick(field, Qt.MouseButton.LeftButton)
         key(press, Qt.Key.Key_Escape, 0x1B, 0x01)
         self.assertEqual((saved(), field.keys), (None, ('Esc',)))
         # A second click or losing focus cancels.

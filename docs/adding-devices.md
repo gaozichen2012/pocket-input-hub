@@ -56,7 +56,7 @@ E0 49  PageUp      VID_45A8&PID_1701&MI_00
 | `buttons[].hold` | 这个键长按期间设备还会发出的扫描码。软件不映射它们，只在面板提示一次“长按 · 无操作”。可省略 |
 | `icon` | `assets/icons` 里的图标名，可省略，省略时用通用按键图标 |
 
-`send` 可用的按键与面板录入相同：字母、数字、F1–F24、Esc、Enter、Tab、Space、Backspace、Delete、Insert、Home、End、PageUp、PageDown、方向键，以及 Ctrl / Shift / Alt / Win。
+`send` 可用的按键与面板录入相同：Ctrl / Shift / Alt / Win（可加「左」「右」），以及键盘能上报的其他键。标点和小键盘用面板里显示的名字，例如 `;`、`Num0`、`NumEnter`；没有专用名字的键写成 `VK07` 这种两位十六进制虚拟键码。
 
 不要把 `38`（左 Alt）设成一个按键：翻页笔的长按宏会按住它，软件靠它来判断“这是长按，不要映射”。
 

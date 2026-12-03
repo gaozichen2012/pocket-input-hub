@@ -110,7 +110,7 @@ Set-ExecutionPolicy -Scope Process Bypass
 - 修饰键加一个按键（如 `左 Ctrl + 左 Alt + F9`）：按下那个按键时记录。
 - 只用修饰键（如 `右 Alt`、`左 Ctrl + 左 Shift + 左 Win`）：按住后松开时记录。
 - 取消：再点一次这个框，或点别处。改过的按键标题旁会出现“恢复默认”。
-- 区分左右 Ctrl / Shift / Alt / Win。可用的按键：字母、数字、F1–F24、Esc、Enter、Tab、空格、Backspace、Delete、Insert、Home、End、PageUp、PageDown 和方向键；其他按键会提示不支持。
+- 区分左右 Ctrl / Shift / Alt / Win。键盘能上报的按键都可以录，包括标点、小键盘、锁定键和多媒体键。输入法正在占用按键时，按物理键记录。软件运行期间音量增加键仍会被全局屏蔽，把它设成快捷键也发不出去。
 
 需要知道的边界：
 

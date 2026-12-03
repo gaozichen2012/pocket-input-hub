@@ -33,7 +33,13 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(parse_combo('Shift+Ctrl+Win'), (('Shift', 'Ctrl', 'Win'), (0x10, 0x11, 0x5B)))
         self.assertEqual(parse_combo('右 Alt'), (('右 Alt',), (0xA5,)))
         self.assertEqual(parse_combo('esc'), (('Esc',), (0x1B,)))
-        for text in ('', '左 Ctrl+', '左 Ctrl+Foo', 'Ctrl+Ctrl', 'A+B', 'Tab, Enter', None, 5):
+        self.assertEqual(parse_combo('右 Ctrl+;'), (('右 Ctrl', ';'), (0xA3, 0xBA)))
+        self.assertEqual(parse_combo('Num0'), (('Num0',), (0x60,)))
+        self.assertEqual(parse_combo('NumEnter'), (('NumEnter',), (0x10D,)))
+        # A code is stored under its real name; a code without one keeps the VKxx form.
+        self.assertEqual(parse_combo('VK41'), (('A',), (0x41,)))
+        self.assertEqual(parse_combo('vk07'), (('VK07',), (0x07,)))
+        for text in ('', '左 Ctrl+', '左 Ctrl+Foo', 'Ctrl+Ctrl', 'A+B', 'Tab, Enter', 'VKE5', 'VK00', None, 5):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 parse_combo(text)
         self.assertEqual((parse_key('E0 49'), parse_key(' e0  5b '), parse_key('f'), parse_key('1C')),
