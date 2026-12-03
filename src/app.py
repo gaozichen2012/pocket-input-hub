@@ -355,7 +355,7 @@ class Window(QMainWindow):
     def refresh_startup(self):
         def work():
             try:
-                r = ps("$t=Get-ScheduledTask -TaskName 'PocketInputHub' -ErrorAction SilentlyContinue; if($t -and $t.State -ne 'Disabled'){ 'enabled' } else { 'disabled' }")
+                r = ps("$t=Get-ScheduledTask -TaskName '" + TASK + "' -ErrorAction SilentlyContinue; if($t -and $t.State -ne 'Disabled'){ 'enabled' } else { 'disabled' }")
                 self.bridge.startup.emit(r.stdout.strip() == 'enabled', '' if r.returncode == 0 else r.stderr.strip())
             except Exception as exc:
                 self.bridge.startup.emit(False, str(exc))
@@ -402,7 +402,11 @@ class Window(QMainWindow):
             return
         self.exiting = True
         if self.volume_blocker:
-            self.volume_blocker.close()
+            try:
+                self.volume_blocker.close()
+            except OSError as exc:
+                # Windows removes the hook when the process ends; exit must not stall here.
+                self.engine.logger.error('音量增加键屏蔽解除失败：%s', exc)
         if self.dji_input:
             self.dji_timer.stop()
             self.dji_input.close()
