@@ -1,13 +1,13 @@
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
-from app import Window, STYLE, icon
+from app import BindingDialog, Window, STYLE, icon
 
 
 class DesktopTests(unittest.TestCase):
@@ -30,6 +30,46 @@ class DesktopTests(unittest.TestCase):
         self.assertIn('语音切换', window.results['dji_link'].text())
         window.on_event(dict(kind='status', connected=True, state='running', families=('dji',)))
         self.assertIn('接口已识别', window.dji_item.text())
+        window.tray.hide(); self.app.removeEventFilter(window); window.deleteLater()
+        self.app.processEvents()
+
+    def test_key_settings_update_rows_engine_and_dialog(self):
+        with patch.object(Window, 'refresh_startup'):
+            window = Window(self.app, icon(), preview=True)
+        window.engine = Mock()
+        default = window.keys['deli_down'].text()
+        window.set_binding('deli_down', 'Ctrl+F9')
+        self.assertEqual(window.keys['deli_down'].text(), 'Ctrl + F9')
+        self.assertEqual(window.descriptions['deli_down'].text(), '短按：自定义快捷键     长按：无功能')
+        self.assertEqual(window.engine.keymap, {'deli_down': 'Ctrl+F9'})
+        self.assertEqual(window.keys['deli_up'].text(), 'Esc')
+        window.on_event(dict(kind='action', button='deli_down', gesture='短按',
+                             action='Ctrl + F9', result='快捷键已发送'))
+        self.assertIn('Ctrl + F9', window.results['deli_down'].text())
+        dialog = BindingDialog(window, '得力下键', 'Ctrl+F9', default)
+        self.assertTrue(dialog.modifiers['Ctrl'].isChecked())
+        self.assertEqual((dialog.key.currentText(), dialog.combo), ('F9', 'Ctrl+F9'))
+        dialog.modifiers['Ctrl'].setChecked(False); dialog.key.setCurrentText('无')
+        self.assertFalse(dialog.save.isEnabled())
+        dialog.modifiers['Win'].setChecked(True); dialog.modifiers['Shift'].setChecked(True)
+        self.assertEqual(dialog.combo, 'Shift+Win')
+        self.assertTrue(dialog.save.isEnabled())
+        dialog.restore()
+        self.assertIsNone(dialog.combo)
+        dialog.deleteLater()
+        window.set_binding('deli_down', None)
+        self.assertEqual(window.keys['deli_down'].text(), default)
+        self.assertEqual(window.descriptions['deli_down'].text(), window.defaults['deli_down'][0])
+        self.assertEqual(window.engine.keymap, {})
+        # Preview never touches the saved settings; the real panel saves every change.
+        window.preview = False
+        with patch('app.save_keymap') as save:
+            window.set_binding('dji_link', 'Win+H')
+            save.assert_called_once_with({'dji_link': 'Win+H'})
+            save.side_effect = OSError('disk full')
+            window.set_binding('dji_link', 'F13')
+        self.assertIn('保存失败', window.events.item(0).text())
+        self.assertEqual(window.engine.keymap, {'dji_link': 'F13'})
         window.tray.hide(); self.app.removeEventFilter(window); window.deleteLater()
         self.app.processEvents()
 

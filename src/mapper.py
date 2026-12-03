@@ -2,6 +2,7 @@
 import argparse
 import ctypes as C
 from ctypes import wintypes as W
+import json
 from pathlib import Path
 import time
 import logging
@@ -11,8 +12,60 @@ import queue
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / "runtime"
+KEYMAP = RUNTIME / 'keymap.json'
 TARGET = 'VID_2B89&PID_0043'
 DELI_TARGET = 'VID_45A8&PID_1701'
+
+BUTTONS = ('top', 'up', 'down', 'deli_up', 'deli_down', 'deli_tab', 'deli_enter', 'dji_link')
+MODIFIERS = {'Ctrl': 0x11, 'Shift': 0x10, 'Alt': 0x12, 'Win': 0x5B}
+KEYS = {'Esc': 0x1B, 'Enter': 0x0D, 'Tab': 0x09, 'Space': 0x20, 'Backspace': 0x08,
+        'Delete': 0x2E, 'Insert': 0x2D, 'Home': 0x24, 'End': 0x23, 'PageUp': 0x21, 'PageDown': 0x22,
+        'Left': 0x25, 'Up': 0x26, 'Right': 0x27, 'Down': 0x28,
+        **{'F%d' % n: 0x6F + n for n in range(1, 25)},
+        **{chr(c): c for c in range(0x41, 0x5B)}, **{chr(c): c for c in range(0x30, 0x3A)}}
+# Navigation keys share scan codes with the numeric keypad and need the extended flag.
+EXTENDED = frozenset(range(0x21, 0x29)) | {0x2D, 0x2E}
+
+
+def parse_combo(text):
+    """'ctrl+shift+f9' -> (('Ctrl', 'Shift', 'F9'), (0x11, 0x10, 0x78)): modifiers first, at most one other key."""
+    known = {name.upper(): name for name in (*MODIFIERS, *KEYS)}
+    tokens = {token.strip().upper() for token in text.split('+')}
+    if not tokens <= known.keys():
+        raise ValueError('无法识别的按键：' + text)
+    names = tuple(name for name in known.values() if name.upper() in tokens)
+    if sum(name in KEYS for name in names) > 1:
+        raise ValueError('除 Ctrl / Shift / Alt / Win 外只能有一个按键：' + text)
+    return names, tuple({**MODIFIERS, **KEYS}[name] for name in names)
+
+
+def load_keymap(path=KEYMAP, report=lambda message: None):
+    """Custom short-press combos by button name. Buttons without a valid entry keep the built-in mapping."""
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+        if not isinstance(data, dict):
+            raise ValueError
+    except (OSError, ValueError):
+        report('按键设置文件无法读取，已使用默认按键：' + str(path))
+        return {}
+    keymap = {}
+    for button, text in data.items():
+        try:
+            if button not in BUTTONS:
+                raise ValueError
+            keymap[button] = '+'.join(parse_combo(text)[0])
+        except (ValueError, AttributeError):
+            report('按键设置中的 %s 无效，已忽略' % button)
+    return keymap
+
+
+def save_keymap(keymap, path=KEYMAP):
+    path.parent.mkdir(exist_ok=True)
+    tmp = path.with_name(path.name + '.tmp')
+    tmp.write_text(json.dumps(keymap, ensure_ascii=False, indent=2), encoding='utf-8')
+    tmp.replace(path)
 
 
 def device_family(identity):
@@ -226,31 +279,46 @@ class Sender:
         self.user.SendInput.restype = W.UINT
         self.user.GetAsyncKeyState.argtypes = [C.c_int]
         self.user.GetAsyncKeyState.restype = C.c_short
-        self.owned = set()
+        self.owned = []
 
     def key(self, vk, up=False):
-        if not up:
-            self.owned.add(vk)
+        if not up and vk not in self.owned:
+            self.owned.append(vk)
         event = Input(type=1)
-        event.u.ki = KeyboardInput(vk, 0, 2 if up else 0, 0, 0)
+        event.u.ki = KeyboardInput(vk, 0, (2 if up else 0) | (1 if vk in EXTENDED else 0), 0, 0)
         if self.user.SendInput(1, C.byref(event), C.sizeof(event)) != 1:
             raise RuntimeError('快捷键发送失败，请检查前台应用权限')
-        if up:
-            self.owned.discard(vk)
+        if up and vk in self.owned:
+            self.owned.remove(vk)
 
     def release(self):
         failures = []
-        for vk in (0x5B, 0x11, 0x10, 0x0D, 0x1B, 0x09):
-            if vk in self.owned:
-                try:
-                    self.key(vk, True)
-                except Exception as exc:
-                    failures.append(str(exc))
+        # Whatever is still held, latest press first.
+        for vk in self.owned[::-1]:
+            try:
+                self.key(vk, True)
+            except Exception as exc:
+                failures.append(str(exc))
         if failures:
             raise RuntimeError('; '.join(failures))
 
     def modifiers_down(self):
         return any(self.user.GetAsyncKeyState(k) & 0x8000 for k in (0x10, 0x11, 0x12, 0x5B, 0x5C))
+
+    def send_combo(self, keys):
+        """Custom combination: press in order, release in reverse."""
+        if self.modifiers_down():
+            return '未执行：键盘组合键正在使用'
+        try:
+            for vk in keys:
+                self.key(vk)
+            if len(keys) > 1:
+                time.sleep(.04)
+            for vk in keys[::-1]:
+                self.key(vk, True)
+            return '快捷键已发送'
+        finally:
+            self.release()
 
     def send(self, action):
         if self.modifiers_down():
@@ -276,8 +344,10 @@ class Sender:
 
 class Engine:
     """One worker thread, independent state per keyboard interface. GUI receives bounded structured events."""
-    def __init__(self, notify, live=True):
+    def __init__(self, notify, live=True, keymap=None):
         self.notify = notify
+        # Button name -> custom combo text; the GUI replaces this dict when settings change.
+        self.keymap = keymap or {}
         self.stop = threading.Event()
         self.paused = threading.Event()
         self.testing = threading.Event()
@@ -339,13 +409,18 @@ class Engine:
                   {'ESC': 'deli_up', 'ENTER': 'deli_enter', 'LEFT_CTRL_SHIFT_WIN': 'deli_down',
                    'TAB_ENTER': 'deli_tab'} if self.active_family == 'deli' else
                   {'ESC': 'top', 'ENTER': 'up', 'TOGGLE': 'down'})[action]
+        combo = self.keymap.get(button)
+        if combo:
+            action = combo.replace('+', ' + ')
         if self.paused.is_set() or self.stop.is_set():
             result = '未执行：映射已暂停'
         elif self.testing.is_set():
             result = '测试模式 · 未发送快捷键'
         else:
             try:
-                if action == 'LEFT_CTRL_SHIFT_WIN':
+                if combo:
+                    result = self.sender.send_combo(parse_combo(combo)[1])
+                elif action == 'LEFT_CTRL_SHIFT_WIN':
                     if self.sender.modifiers_down():
                         result = '未执行：键盘组合键正在使用'
                     else:
@@ -456,7 +531,7 @@ class Engine:
 
 
 def run(args):
-    engine = Engine(print, live=args.live)
+    engine = Engine(print, live=args.live, keymap=load_keymap(report=print))
     timer = threading.Timer(args.seconds, engine.stop.set) if args.seconds > 0 else None
     if timer:
         timer.start()

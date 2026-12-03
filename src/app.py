@@ -1,4 +1,4 @@
-"""Read-only desktop control panel for the supported input devices."""
+"""Desktop control panel for the supported input devices: status, feedback and key settings."""
 import argparse
 import subprocess
 import sys
@@ -11,13 +11,16 @@ from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap, QDesktopServices
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QHBoxLayout,
     QVBoxLayout, QLabel, QPushButton, QListWidget, QListWidgetItem, QFrame,
-    QCheckBox, QSystemTrayIcon, QMenu, QStackedWidget, QScrollArea)
+    QCheckBox, QSystemTrayIcon, QMenu, QStackedWidget, QScrollArea, QDialog, QComboBox)
 
-from mapper import Engine, ROOT, RUNTIME
+from mapper import Engine, ROOT, RUNTIME, MODIFIERS, KEYS, parse_combo, load_keymap, save_keymap
 from dji_input import DjiInput, VolumeUpBlocker
 
 TASK = 'PocketInputHub'
 SERVER = 'pocket-input-hub-desktop-v1'
+TITLES = {'top': '绿联顶部键', 'up': '绿联上翻键', 'down': '绿联下翻键',
+          'deli_up': '得力上键', 'deli_down': '得力下键', 'deli_tab': '得力侧上 Tab',
+          'deli_enter': '得力侧下 Enter', 'dji_link': '大疆连接键'}
 
 
 def icon():
@@ -95,6 +98,51 @@ def card():
     return frame, layout
 
 
+class BindingDialog(QDialog):
+    """Choose the key combination one button sends on a short press."""
+    def __init__(self, parent, title, combo, default):
+        super().__init__(parent)
+        self.combo = combo
+        self.setWindowTitle('修改按键 · ' + title)
+        self.setMinimumWidth(440)
+        names = parse_combo(combo)[0] if combo else ()
+        layout = QVBoxLayout(self); layout.setContentsMargins(22, 20, 22, 18); layout.setSpacing(14)
+        layout.addWidget(label('短按时发送的快捷键。默认：' + default, 'muted'))
+        keys = QHBoxLayout(); keys.setSpacing(14)
+        self.modifiers = {}
+        for name in MODIFIERS:
+            box = QCheckBox(name); box.setChecked(name in names); box.toggled.connect(self.update_preview)
+            self.modifiers[name] = box; keys.addWidget(box)
+        self.key = QComboBox(); self.key.addItems(['无', *KEYS]); self.key.setMaxVisibleItems(14)
+        self.key.setCurrentText(next((name for name in names if name in KEYS), '无'))
+        self.key.currentTextChanged.connect(self.update_preview)
+        keys.addWidget(self.key); keys.addStretch(); layout.addLayout(keys)
+        self.preview = label('', 'section'); layout.addWidget(self.preview)
+        layout.addWidget(label('自定义快捷键以普通模拟按键发出，只替换短按；长按屏蔽规则不变。', 'muted'))
+        buttons = QHBoxLayout()
+        restore = QPushButton('恢复默认'); restore.clicked.connect(self.restore)
+        cancel = QPushButton('取消'); cancel.clicked.connect(self.reject)
+        self.save = QPushButton('保存'); self.save.setObjectName('primary'); self.save.clicked.connect(self.accept)
+        buttons.addWidget(restore); buttons.addStretch(); buttons.addWidget(cancel); buttons.addWidget(self.save)
+        layout.addLayout(buttons)
+        # Enter from the presenter must not activate a focused action button.
+        for button in (restore, cancel, self.save):
+            button.setAutoDefault(False)
+        self.update_preview()
+
+    def update_preview(self):
+        names = [name for name, box in self.modifiers.items() if box.isChecked()]
+        if self.key.currentText() in KEYS:
+            names.append(self.key.currentText())
+        self.combo = '+'.join(names)
+        self.preview.setText('将发送：' + ' + '.join(names) if names else '请至少选择一个按键')
+        self.save.setEnabled(bool(names))
+
+    def restore(self):
+        self.combo = None
+        self.accept()
+
+
 class Window(QMainWindow):
     def __init__(self, app, app_icon, preview=False):
         super().__init__()
@@ -116,6 +164,10 @@ class Window(QMainWindow):
         self.bridge.event.connect(self.on_event)
         self.bridge.startup.connect(self.on_startup)
         self.build_ui()
+        # Preview is UI only: it neither reads nor writes the saved key settings.
+        self.keymap = {} if preview else load_keymap(report=self.add_log)
+        for name in self.keymap:
+            self.show_binding(name)
         self.tray = QSystemTrayIcon(app_icon, self)
         self.tray.setToolTip('Pocket Input Hub · 正在准备')
         menu = QMenu()
@@ -181,6 +233,9 @@ class Window(QMainWindow):
         info.addWidget(label('按键映射', 'section'))
         self.rows = {}
         self.results = {}
+        self.defaults = {}
+        self.descriptions = {}
+        self.keys = {}
         for name, title, description, shortcut in (
             ('top', '顶部键', '短按：取消 / 返回     长按：无功能', 'Esc'),
             ('up', '上翻键', '短按：确认 / 发送     长按：无功能', 'Enter'),
@@ -200,9 +255,14 @@ class Window(QMainWindow):
             glyph.setAlignment(Qt.AlignmentFlag.AlignCenter)
             hl.addWidget(glyph)
             vl = QVBoxLayout(); vl.setSpacing(5)
-            vl.addWidget(label(title, 'section')); vl.addWidget(label(description, 'muted'))
+            detail = label(description, 'muted')
+            vl.addWidget(label(title, 'section')); vl.addWidget(detail)
             result = label('', 'muted'); result.hide(); vl.addWidget(result)
             hl.addLayout(vl, 1); key = label(shortcut, 'key'); key.setWordWrap(False); hl.addWidget(key, 0, Qt.AlignmentFlag.AlignVCenter)
+            edit = QPushButton('修改'); edit.setToolTip('修改这个按键短按时发送的快捷键')
+            edit.clicked.connect(lambda _=False, name=name: self.edit_binding(name))
+            hl.addWidget(edit, 0, Qt.AlignmentFlag.AlignVCenter)
+            self.defaults[name] = (description, shortcut); self.descriptions[name] = detail; self.keys[name] = key
             self.rows[name] = row; self.results[name] = result; info.addWidget(row)
             row.setVisible(name in ('top', 'up', 'down'))
         self.device_note = label('激光键由设备本身控制，暂不能显示按键反馈。', 'muted')
@@ -252,6 +312,37 @@ class Window(QMainWindow):
         self.device_note.setText('连接键切换录音，不自动发送。软件运行期间全局屏蔽音量增加键；音量减小、静音正常。'
                                  if index == 2 else '激光键由设备本身控制，暂不能显示按键反馈。')
 
+    def show_binding(self, name):
+        description, shortcut = self.defaults[name]
+        combo = self.keymap.get(name)
+        if combo:
+            description = '     '.join(['短按：自定义快捷键'] + description.split('     ')[1:])
+            shortcut = combo.replace('+', ' + ')
+        self.descriptions[name].setText(description)
+        self.keys[name].setText(shortcut)
+
+    def set_binding(self, name, combo):
+        """combo is canonical text such as 'Ctrl+F9'; None restores the built-in mapping."""
+        if combo:
+            self.keymap[name] = combo
+        else:
+            self.keymap.pop(name, None)
+        self.show_binding(name)
+        if self.engine:
+            self.engine.keymap = dict(self.keymap)
+        text = TITLES[name] + ' · ' + ('短按改为 ' + combo.replace('+', ' + ') if combo else '已恢复默认按键')
+        if not self.preview:
+            try:
+                save_keymap(self.keymap)
+            except OSError as exc:
+                text += ' · 保存失败，仅本次运行有效：' + str(exc)
+        self.add_log(text)
+
+    def edit_binding(self, name):
+        dialog = BindingDialog(self, TITLES[name], self.keymap.get(name), self.defaults[name][1])
+        if dialog.exec():
+            self.set_binding(name, dialog.combo)
+
     def dji_click(self):
         if self.engine:
             self.engine.dji_click()
@@ -264,7 +355,7 @@ class Window(QMainWindow):
             self.add_log('大疆接口检查失败：' + str(exc))
 
     def start_engine(self):
-        self.engine = Engine(self.bridge.event.emit)
+        self.engine = Engine(self.bridge.event.emit, keymap=dict(self.keymap))
         if self.test.isChecked():
             self.engine.testing.set()
         self.thread = threading.Thread(target=self.engine.run, name='device-input', daemon=False)
@@ -322,9 +413,9 @@ class Window(QMainWindow):
                 self.tray_pause.setText(self.pause.text())
         elif event['kind'] == 'action':
             self.last_press = time.monotonic()
-            name = event['button']; title = {'top':'绿联顶部键','up':'绿联上翻键','down':'绿联下翻键',
-                'deli_up':'得力上键','deli_down':'得力下键','deli_tab':'得力侧上 Tab','deli_enter':'得力侧下 Enter', 'dji_link':'大疆连接键'}[name]
-            action = {'ESC':'Esc', 'ENTER':'Enter', 'TOGGLE':'语音切换', 'LEFT_CTRL_SHIFT_WIN':'左 Ctrl + 左 Shift + 左 Win', 'TAB_ENTER':'Tab → Enter', 'NONE':'无操作'}[event['action']]
+            name = event['button']; title = TITLES[name]
+            # Custom combos arrive as their display text, e.g. 'Ctrl + F9'.
+            action = {'ESC':'Esc', 'ENTER':'Enter', 'TOGGLE':'语音切换', 'LEFT_CTRL_SHIFT_WIN':'左 Ctrl + 左 Shift + 左 Win', 'TAB_ENTER':'Tab → Enter', 'NONE':'无操作'}.get(event['action'], event['action'])
             result = event['gesture'] + ' · ' + action + ' · ' + event['result']
             self.results[name].setText(result)
             self.results[name].show()
@@ -389,11 +480,11 @@ class Window(QMainWindow):
             self.exit_app(); event.ignore()
 
     def eventFilter(self, obj, event):
-        # The read-only panel never treats Enter/Esc as control activation.
+        # The panel and its key dialog never treat Enter/Esc as control activation.
         from PySide6.QtCore import QEvent
         if event.type() in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease) and event.key() in (
             Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Escape):
-            if isinstance(obj, QWidget) and obj.window() is self:
+            if isinstance(obj, QWidget) and (obj.window() is self or isinstance(obj.window(), BindingDialog)):
                 return True
         return super().eventFilter(obj, event)
 
