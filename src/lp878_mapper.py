@@ -261,7 +261,7 @@ class Engine:
         self.driver = None
         self.sender = None
         RUNTIME.mkdir(exist_ok=True)
-        self.logger = logging.getLogger('tom-input-hub')
+        self.logger = logging.getLogger('pocket-input-hub')
         self.logger.setLevel(logging.INFO)
         if not self.logger.handlers:
             handler = RotatingFileHandler(RUNTIME / 'mapper.log', maxBytes=512000, backupCount=2, encoding='utf-8')

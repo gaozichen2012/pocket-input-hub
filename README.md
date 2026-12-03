@@ -1,4 +1,4 @@
-# tom-input-hub
+# pocket-input-hub
 
 个人输入设备映射工具。Python + PySide6 桌面面板，支持 Windows 上的绿联 LP878 和得力 NS100。Interception 是第三方驱动，本仓库管理其来源和使用方式，不包含自研内核驱动。
 
@@ -30,7 +30,7 @@
 # 创建桌面入口与当前用户登录启动
 .\scripts\create-shortcut.ps1
 .\scripts\configure-startup.ps1
-# 或双击桌面 Tom Input Hub
+# 或双击桌面 Pocket Input Hub
 .\scripts\desktop.ps1
 # 相关自动化检查
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v

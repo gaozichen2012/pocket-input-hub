@@ -15,8 +15,8 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QHBoxLayout,
 
 from lp878_mapper import Engine, ROOT, RUNTIME
 
-TASK = 'TomInputHub'
-SERVER = 'tom-input-hub-desktop-v1'
+TASK = 'PocketInputHub'
+SERVER = 'pocket-input-hub-desktop-v1'
 
 
 def icon():
@@ -105,7 +105,7 @@ class Window(QMainWindow):
         self.connected = None
         self.last_press = None
         self.highlights = {}
-        self.setWindowTitle('Tom Input Hub')
+        self.setWindowTitle('Pocket Input Hub')
         self.setWindowIcon(app_icon)
         self.resize(980, 820)
         self.setMinimumSize(820, 640)
@@ -114,7 +114,7 @@ class Window(QMainWindow):
         self.bridge.startup.connect(self.on_startup)
         self.build_ui()
         self.tray = QSystemTrayIcon(app_icon, self)
-        self.tray.setToolTip('Tom Input Hub · 正在准备')
+        self.tray.setToolTip('Pocket Input Hub · 正在准备')
         menu = QMenu()
         menu.addAction('打开面板', self.show_panel)
         self.tray_pause = menu.addAction('暂停映射', self.toggle_pause)
@@ -139,7 +139,7 @@ class Window(QMainWindow):
         outer = QHBoxLayout(root); outer.setContentsMargins(12, 12, 20, 12); outer.setSpacing(28)
         sidebar = QFrame(); sidebar.setObjectName('sidebar'); sidebar.setFixedWidth(208)
         nav = QVBoxLayout(sidebar); nav.setContentsMargins(14, 23, 14, 16); nav.setSpacing(18)
-        nav.addWidget(label('◈  Tom Input Hub', 'brand'))
+        nav.addWidget(label('◈  Pocket Input Hub', 'brand'))
         nav.addWidget(label('我的设备', 'muted'))
         self.devices = QListWidget(); self.devices.setObjectName('devices')
         self.device_item = QListWidgetItem('绿联 LP878\n检查连接中')
@@ -209,7 +209,7 @@ class Window(QMainWindow):
         gl.addWidget(label('未插接收器时在后台等待，插回后自动重新识别。测试模式不跨进程保存。', 'muted')); sl.addWidget(general)
         voice, vl = card(); vl.addWidget(label('微信输入法 · 语音输入', 'section'))
         vl.addWidget(label('切换快捷键：Ctrl + Win + Shift'))
-        vl.addWidget(label('请保持微信输入法运行并启用对应快捷键。Tom Input Hub 不采集音频、不读取转写内容，也不修改输入法设置。', 'muted')); sl.addWidget(voice)
+        vl.addWidget(label('请保持微信输入法运行并启用对应快捷键。Pocket Input Hub 不采集音频、不读取转写内容，也不修改输入法设置。', 'muted')); sl.addWidget(voice)
         diag, dl = card(); dl.addWidget(label('诊断', 'section'))
         self.diagnostic = label('驱动：检查中', 'muted'); dl.addWidget(self.diagnostic)
         btn = QPushButton('打开日志目录'); btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(RUNTIME)))); dl.addWidget(btn)
@@ -278,7 +278,7 @@ class Window(QMainWindow):
             state = dict(waiting='等待设备', preparing='准备中', running='映射运行中', testing='测试模式', paused='已暂停', error='运行异常')[event['state']]
             self.set_badge(state, event['state'])
             self.diagnostic.setText(event.get('detail') or (state + ' · 仅匹配绿联 / 得力目标键盘接口'))
-            self.tray.setToolTip('Tom Input Hub · ' + connection + ' · ' + state)
+            self.tray.setToolTip('Pocket Input Hub · ' + connection + ' · ' + state)
             self.add_log(state + (' · ' + event['detail'] if event.get('detail') else ''))
             self.pause.setEnabled(event['state'] not in ('error', 'preparing'))
             if self.engine:
@@ -299,7 +299,7 @@ class Window(QMainWindow):
         elif event['kind'] == 'stopped':
             if not self.exiting:
                 self.set_badge('映射已停止', 'stopped'); self.pause.setEnabled(False); self.retry.show()
-                self.tray.setToolTip('Tom Input Hub · 映射已停止')
+                self.tray.setToolTip('Pocket Input Hub · 映射已停止')
                 self.add_log('映射已停止，原按键恢复')
 
     def clear_highlight(self, name, stamp):
@@ -319,7 +319,7 @@ class Window(QMainWindow):
     def refresh_startup(self):
         def work():
             try:
-                r = ps("$t=Get-ScheduledTask -TaskName 'TomInputHub' -ErrorAction SilentlyContinue; if($t -and $t.State -ne 'Disabled'){ 'enabled' } else { 'disabled' }")
+                r = ps("$t=Get-ScheduledTask -TaskName 'PocketInputHub' -ErrorAction SilentlyContinue; if($t -and $t.State -ne 'Disabled'){ 'enabled' } else { 'disabled' }")
                 self.bridge.startup.emit(r.stdout.strip() == 'enabled', '' if r.returncode == 0 else r.stderr.strip())
             except Exception as exc:
                 self.bridge.startup.emit(False, str(exc))
@@ -382,7 +382,7 @@ def main():
     parser.add_argument('--screenshot', type=Path, help='preview screenshot and exit')
     args = parser.parse_args()
     app = QApplication(sys.argv)
-    app.setApplicationName('Tom Input Hub'); app.setQuitOnLastWindowClosed(False)
+    app.setApplicationName('Pocket Input Hub'); app.setQuitOnLastWindowClosed(False)
     app.setStyle('Fusion'); app.setStyleSheet(STYLE)
     RUNTIME.mkdir(exist_ok=True)
     lock = QLockFile(str(RUNTIME / 'app.lock')); lock.setStaleLockTime(0)

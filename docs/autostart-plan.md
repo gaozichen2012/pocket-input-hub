@@ -1,6 +1,6 @@
 # 登录自启动
 
-已实施：Windows 任务计划程序 TomInputHub，当前用户交互会话、普通权限，登录后延迟 10 秒执行 `.venv/Scripts/pythonw.exe src/app.py --background`。不安装服务、不保存密码、不自动重启；微信输入法需要自行运行。
+已实施：Windows 任务计划程序 PocketInputHub，当前用户交互会话、普通权限，登录后延迟 10 秒执行 `.venv/Scripts/pythonw.exe src/app.py --background`。不安装服务、不保存密码、不自动重启；微信输入法需要自行运行。
 
 - 创建/更新：scripts/configure-startup.ps1；关闭：同一脚本加 -Disable，或面板设置页取消勾选。
 - 不限制时长，使用电池仍可运行；任务 IgnoreNew、GUI 单实例锁和映射互斥锁阻止重复运行。
